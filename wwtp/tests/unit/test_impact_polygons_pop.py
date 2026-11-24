@@ -330,25 +330,46 @@ def test_orchestrate_logic_handles_stage1_worker_failures(monkeypatch):
         crs="EPSG:4326",
     )
 
+    calls = []
+
     def fake_create_impact_polygons(pop_chunk, main_riv, nxt_dis_col, model_params=None):
-        if main_riv == 1:
-            raise RuntimeError("plume failure")
+        calls.append(main_riv)
+        if main_riv == 1 and calls.count(1) == 1:
+            raise RuntimeError("A process in the process pool was terminated abruptly")
         return {1000.0: _single_polygon_result(main_riv=main_riv, hyriv_id=int(pop_chunk["HYRIV_ID"].iloc[0]))}
+
+    seen = []
+
+    def fake_dissolve(subset_df, crs_code):
+        seen.append(sorted(subset_df["MAIN_RIV"]))
+        return _single_polygon_result()
 
     _patch_immediate_executor(monkeypatch)
     monkeypatch.setattr(ipp, "create_impact_polygons", fake_create_impact_polygons)
-    monkeypatch.setattr(
-        ipp,
-        "parallel_dissolve",
-        lambda subset_df, crs_code: _single_polygon_result(),
-    )
+    monkeypatch.setattr(ipp, "parallel_dissolve", fake_dissolve)
 
     result = ipp.orchestrate_logic(pop_gdf, "HYRIV_ID", "MAIN_RIV", max_workers=1)
 
     assert 1000.0 in result
+    assert calls.count(1) == 2  # retried, not dropped
+    assert seen == [[1, 2]]
 
 
-def test_orchestrate_logic_returns_none_when_dissolve_workers_fail(monkeypatch):
+def test_orchestrate_logic_stops_when_a_plume_task_keeps_failing(monkeypatch):
+    pop_gdf = gpd.GeoDataFrame(
+        {"HYRIV_ID": [1], "MAIN_RIV": [1], "utm": [32632], "country": ["DE"], "geometry": [Point(0, 0)]},
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    _patch_immediate_executor(monkeypatch)
+    monkeypatch.setattr(
+        ipp, "create_impact_polygons", lambda *a, **k: (_ for _ in ()).throw(MemoryError("worker killed"))
+    )
+    with pytest.raises(RuntimeError, match="Generating Plumes: task 1 failed three times"):
+        ipp.orchestrate_logic(pop_gdf, "HYRIV_ID", "MAIN_RIV", max_workers=2)
+
+
+def test_orchestrate_logic_stops_when_dissolve_keeps_failing(monkeypatch):
     pop_gdf = gpd.GeoDataFrame(
         {
             "HYRIV_ID": [1],
@@ -371,7 +392,8 @@ def test_orchestrate_logic_returns_none_when_dissolve_workers_fail(monkeypatch):
         ipp, "parallel_dissolve", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("dissolve failed"))
     )
 
-    assert ipp.orchestrate_logic(pop_gdf, "HYRIV_ID", "MAIN_RIV", max_workers=1) is None
+    with pytest.raises(RuntimeError, match="Parallel Dissolving: task 32632 failed three times"):
+        ipp.orchestrate_logic(pop_gdf, "HYRIV_ID", "MAIN_RIV", max_workers=1)
 
 
 def test_orchestrate_logic_falls_back_to_unary_union_when_standard_dissolve_fails(monkeypatch):

@@ -32,6 +32,13 @@ Before running this stage, these inputs must exist.
 
 Note: `find_intersection_river.py` reads the river search distance from `find_intersection_river.x_distance` in config (default `5000`).
 
+Parallel steps and failures: `find_intersection_river.py` splits the work into tasks of whole basins of one UTM zone
+(about 2,000 polygons, with only those basins' rivers) and matches rivers within `x_distance` exactly (`dwithin`, no
+buffered copies). Before, one task held a whole UTM zone; on 24 Nov 2026 the zones of India, Pakistan, Bangladesh and
+eastern China ran out of memory and were left out of the output with only a log line. Now a failed task (here and in
+`impact_polygons_pop.py`'s plume and dissolve steps) is run again in a smaller pool, then on its own; if it still fails,
+the step stops with an error (`wwtp.utils.run_with_retry`). The output keeps every polygon, in input order.
+
 ## Scripts in This Folder
 | Script | Role | What it does | Key inputs | Key outputs |
 | --- | --- | --- | --- | --- |

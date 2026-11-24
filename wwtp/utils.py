@@ -63,6 +63,56 @@ def default_cpu_workers():
     return os.cpu_count() or 1
 
 
+def run_with_retry(
+    fn, tasks, max_workers, desc, *, executor_cls=None, completed=None, progress=None, initializer=None, initargs=()
+):
+    """Run ``fn(*args)`` for every ``{key: args}`` in ``tasks`` in a process pool; return ``{key: result}``.
+
+    A worker that dies (e.g. out of memory) breaks the whole pool, so every task still pending fails with it.
+    Failed tasks are run again in a new pool with half the workers, then one at a time in this process; a task
+    that still fails raises ``RuntimeError``. No task is left out without an error.
+
+    ``executor_cls``, ``completed`` and ``progress`` default to ProcessPoolExecutor, as_completed and tqdm;
+    callers pass their own module's names so tests can replace them.
+    """
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    executor_cls = executor_cls or ProcessPoolExecutor
+    completed = completed or as_completed
+    if progress is None:
+        from tqdm import tqdm as progress
+    logger = logging.getLogger(__name__)
+    results, todo, workers = {}, dict(tasks), int(max_workers)
+    for attempt in range(3):
+        if not todo:
+            break
+        if attempt:
+            logger.warning("%s: %s tasks failed; running them again (%s)", desc, len(todo),
+                           f"{workers} workers" if attempt == 1 else "one at a time")
+        if attempt == 2:
+            if initializer is not None:
+                initializer(*initargs)
+            for key, args in todo.items():
+                try:
+                    results[key] = fn(*args)
+                except Exception as err:
+                    raise RuntimeError(f"{desc}: task {key} failed three times") from err
+            return results
+        failed = {}
+        pool_args = {"initializer": initializer, "initargs": initargs} if initializer is not None else {}
+        with executor_cls(max_workers=workers, **pool_args) as executor:
+            futures = {executor.submit(fn, *args): key for key, args in progress(todo.items(), desc=desc)}
+            for future in completed(futures):
+                key = futures[future]
+                try:
+                    results[key] = future.result()
+                except Exception as err:
+                    logger.warning("%s: task %s failed: %s", desc, key, err)
+                    failed[key] = todo[key]
+        todo, workers = failed, max(1, workers // 2)
+    return results
+
+
 def configure_logging(level=None):
     """Install the single project-wide logging configuration.
 

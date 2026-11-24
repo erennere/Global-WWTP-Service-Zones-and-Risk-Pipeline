@@ -17,7 +17,7 @@ from tqdm import tqdm
 from shapely.geometry import Polygon
 from ..starter import add_standard_override_arguments, get_runtime_params, load_config, parse_config_overrides
 from .. import provenance
-from ..utils import atomic_output, configure_logging
+from ..utils import atomic_output, configure_logging, run_with_retry
 from ..geo_utils import batch_estimate_utm_epsg
 
 logger = logging.getLogger(__name__)
@@ -507,33 +507,31 @@ def orchestrate_logic(pop_gdf, nxt_dis_col, main_riv_col, max_workers, model_par
     if int(max_workers) < 1:
         raise ValueError("max_workers must be >= 1")
 
-    total_chunks = pop_gdf[main_riv_col].unique()
+    pool = {"executor_cls": ProcessPoolExecutor, "completed": as_completed, "progress": tqdm}
     results_list = {}
 
     # --- STAGE 1: Parallel Plume Generation ---
-    logger.info("Distributing %s chunks to %s workers", len(total_chunks), max_workers)
-    with ProcessPoolExecutor(
-        max_workers=max_workers,
-        initializer=init_worker,
-        initargs=(next_dict, geom_dict, lat_dict, level_dict, discharge_dict),
-    ) as executor:
-        # one groupby (a filter of the whole table per main river was quadratic in the number of rivers)
-        futures = [
-            executor.submit(create_impact_polygons, chunk.copy(), main_riv, nxt_dis_col, model_params)
-            for main_riv, chunk in pop_gdf.groupby(main_riv_col, sort=False)
-        ]
-
-        for future in tqdm(as_completed(futures), total=len(total_chunks), desc="Generating Plumes"):
-            try:
-                res = future.result()
-                if res is not None and res:
-                    for radius, df in res.items():
-                        if radius not in results_list:
-                            results_list[radius] = []
-                        if not df.empty:
-                            results_list[radius].append(df)
-            except Exception as e:
-                logger.exception("Plume generation failed: %s", e)
+    # one groupby (a filter of the whole table per main river was quadratic in the number of rivers)
+    tasks = {
+        main_riv: (chunk.copy(), main_riv, nxt_dis_col, model_params)
+        for main_riv, chunk in pop_gdf.groupby(main_riv_col, sort=False)
+    }
+    logger.info("Distributing %s chunks to %s workers", len(tasks), max_workers)
+    plumes = run_with_retry(
+        create_impact_polygons, tasks, max_workers, "Generating Plumes",
+        initializer=init_worker, initargs=(next_dict, geom_dict, lat_dict, level_dict, discharge_dict), **pool,
+    )
+    no_plume = [main_riv for main_riv, res in plumes.items() if not res]
+    if no_plume:
+        logger.warning(
+            "%s of %s river systems gave no plume (errors logged above), e.g. %s",
+            len(no_plume), len(tasks), no_plume[:10],
+        )
+    for res in plumes.values():
+        for radius, df in (res or {}).items():
+            results_list.setdefault(radius, [])
+            if not df.empty:
+                results_list[radius].append(df)
 
     if not results_list:
         logger.error("No valid polygons were generated")
@@ -543,25 +541,10 @@ def orchestrate_logic(pop_gdf, nxt_dis_col, main_riv_col, max_workers, model_par
     gdfs = {}
     for radius, dfs in results_list.items():
         final_df = pd.concat(dfs, ignore_index=True)
-        unique_utms = final_df["utm"].unique()
-        projected_results = []
-
-        logger.info("Parallelizing dissolve across %s UTM groups", len(unique_utms))
-        with ProcessPoolExecutor(max_workers=max_workers) as executor:
-            # Submit slices based on UTM group
-            # Using 3857 for spatial operations to ensure global continuity
-            dissolve_futures = {
-                executor.submit(parallel_dissolve, final_df[final_df["utm"] == utm].copy(), utm): utm
-                for utm in unique_utms
-            }
-
-            for future in tqdm(as_completed(dissolve_futures), total=len(dissolve_futures), desc="Parallel Dissolving"):
-                try:
-                    res = future.result()
-                    if res is not None and not res.empty:
-                        projected_results.append(res)
-                except Exception as e:
-                    logger.exception("Dissolve error for UTM group %s: %s", dissolve_futures[future], e)
+        groups = {utm: (part.copy(), utm) for utm, part in final_df.groupby("utm", sort=False)}
+        logger.info("Parallelizing dissolve across %s UTM groups", len(groups))
+        dissolved_parts = run_with_retry(parallel_dissolve, groups, max_workers, "Parallel Dissolving", **pool)
+        projected_results = [res for res in dissolved_parts.values() if res is not None and not res.empty]
 
         # --- STAGE 3: Final Global Cleanup ---
         if not projected_results:

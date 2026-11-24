@@ -14,14 +14,13 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import pandas as pd
 import geopandas as gpd
 import numpy as np
-from shapely import box
 from tqdm import tqdm
 
 from ..starter import add_standard_override_arguments, load_config, parse_config_overrides
 
 from .. import provenance
 from ..geo_utils import estimate_utm_epsg_for_geom
-from ..utils import atomic_output, configure_logging
+from ..utils import atomic_output, configure_logging, run_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +55,18 @@ def find_common_intersection(ids, graph):
     return current
 
 
+def _run_tasks(fn, tasks, max_workers, desc):
+    """utils.run_with_retry with this module's pool names (tests replace them)."""
+    return run_with_retry(
+        fn, tasks, max_workers, desc, executor_cls=ProcessPoolExecutor, completed=as_completed, progress=tqdm
+    )
+
+
+TASK_POLYGONS = 2000  # polygons per river-lookup task: whole basins of one UTM zone
+
+
 def optimize_river_lookup(polygons_gdf, rivers_gdf, x_distance, utm_epsg):
-    """Match polygons to nearby rivers with the same basin ID in one UTM zone.
+    """Match polygons to the rivers of the same basin within ``x_distance`` metres, in one UTM zone.
 
     Parameters
     ----------
@@ -66,38 +75,68 @@ def optimize_river_lookup(polygons_gdf, rivers_gdf, x_distance, utm_epsg):
     rivers_gdf : geopandas.GeoDataFrame
         River segments to match against.
     x_distance : float
-        Buffer distance used for the candidate search.
+        Search distance in metres.
     utm_epsg : int
         Projected CRS used for the lookup.
 
     Returns
     -------
     geopandas.GeoDataFrame
-        Polygon layer with a ``river_list`` column.
+        Polygon layer (input CRS and index) with a ``river_list`` column.
+
+    The distance is exact (``dwithin``); before, each polygon was buffered by ``x_distance`` first, which for
+    whole islands of hundreds of thousands of vertices cost most of the memory. Geopandas without ``dwithin``
+    falls back to the buffer.
     """
-    # Project rivers once
-    rivers_gdf = rivers_gdf.to_crs(utm_epsg)
-    polygons_gdf = polygons_gdf.to_crs(utm_epsg)
-
-    poly_temp = polygons_gdf.copy()
-    poly_temp["geometry"] = polygons_gdf.geometry.buffer(x_distance)
-
-    joined = gpd.sjoin(
-        rivers_gdf[["geometry", "HYBAS_ID", "HYRIV_ID"]],
-        poly_temp[["geometry", "HYBAS_ID"]],
-        how="inner",
-        predicate="intersects",
-    )
+    out = polygons_gdf.copy()
+    if out.empty or rivers_gdf.empty:
+        out["river_list"] = [[] for _ in range(len(out))]
+        return out
+    rivers = rivers_gdf[["geometry", "HYBAS_ID", "HYRIV_ID"]].to_crs(utm_epsg)
+    polys = polygons_gdf[["geometry", "HYBAS_ID"]].to_crs(utm_epsg)
+    try:
+        joined = gpd.sjoin(rivers, polys, how="inner", predicate="dwithin", distance=x_distance)
+    except (TypeError, ValueError):
+        buffered = polys.copy()
+        buffered["geometry"] = polys.geometry.buffer(x_distance)
+        joined = gpd.sjoin(rivers, buffered, how="inner", predicate="intersects")
     matched = joined[joined["HYBAS_ID_left"] == joined["HYBAS_ID_right"]]
     river_lists = matched.groupby("index_right")["HYRIV_ID"].apply(list)
-    polygons_gdf["river_list"] = river_lists.reindex(polygons_gdf.index)
-    polygons_gdf["river_list"] = polygons_gdf["river_list"].apply(lambda x: x if isinstance(x, list) else [])
+    out["river_list"] = [river_lists.get(i, []) for i in out.index]
+    return out
 
-    return polygons_gdf
+
+def _lookup_tasks(polygons_gdf, rivers_gdf, task_polygons=TASK_POLYGONS):
+    """(polygon labels, river positions, UTM) per task: whole basins of one UTM zone, about task_polygons polygons.
+
+    A polygon only matches rivers of its own basin, so a task needs only its basins' rivers. Before, one task
+    held a whole UTM zone with every river in the zone's bounding box (India's zones ran out of memory).
+    """
+    rivers_of = rivers_gdf.groupby("HYBAS_ID").indices
+    tasks = []
+    for utm, zone in polygons_gdf.groupby("utm", sort=False):
+        labels, basins = [], []
+        for basin, pos in zone.groupby("HYBAS_ID").indices.items():
+            labels.extend(zone.index[pos])
+            basins.append(basin)
+            if len(labels) >= task_polygons:
+                tasks.append((labels, basins, utm))
+                labels, basins = [], []
+        if labels:
+            tasks.append((labels, basins, utm))
+    empty = np.array([], dtype=int)
+    return [(lab, np.concatenate([rivers_of.get(b, empty) for b in bas]), utm) for lab, bas, utm in tasks]
+
+
+def _river_lists(result):
+    """{polygon label: river list} of a lookup result; a result without matches may come back as an empty frame."""
+    if "river_list" not in result.columns:
+        return {}
+    return result["river_list"].to_dict()
 
 
 def orchestrate_settlement_river_intersections(polygons_gdf, rivers_gdf, x_distance, max_workers=4):
-    """Run spatial river lookup by UTM zone in parallel.
+    """Run the river lookup in parallel, a task per group of basins of one UTM zone.
 
     Parameters
     ----------
@@ -106,54 +145,43 @@ def orchestrate_settlement_river_intersections(polygons_gdf, rivers_gdf, x_dista
     rivers_gdf : geopandas.GeoDataFrame
         River segments used for matching.
     x_distance : float
-        Buffer distance used for the candidate search.
+        Search distance in metres.
     max_workers : int, default=4
         Maximum number of worker processes.
 
     Returns
     -------
     geopandas.GeoDataFrame
-        Polygon layer with ``river_list`` assignments.
+        Every input polygon, in its order, with ``river_list``.
+
+    Failed tasks are run again (see ``_run_tasks``); one that keeps failing stops the step. Before, a failed
+    UTM zone was logged and its polygons left out of the output (24 Nov 2026: India, Pakistan, Bangladesh
+    and eastern China, after workers ran out of memory).
     """
     if int(max_workers) < 1:
         raise ValueError("max_workers must be >= 1")
 
+    polygons_gdf = polygons_gdf.reset_index(drop=True)
     if "utm" not in polygons_gdf.columns:
         logger.info("Estimating UTM zones")
         polygons_gdf["utm"] = polygons_gdf.geometry.apply(estimate_utm_epsg_for_geom)
 
-    gdfs = []
-    with ProcessPoolExecutor(max_workers=max_workers) as executor:
-        futures = {}
+    tasks = _lookup_tasks(polygons_gdf, rivers_gdf)
+    logger.info("%s polygons, %s tasks (%s UTM zones)", len(polygons_gdf), len(tasks), polygons_gdf["utm"].nunique())
+    args = {
+        f"{utm}#{n}": (polygons_gdf.loc[labels], rivers_gdf.iloc[river_pos], x_distance, utm)
+        for n, (labels, river_pos, utm) in enumerate(tasks)
+    }
+    found = {}
+    for result in _run_tasks(optimize_river_lookup, args, max_workers, "River lookup").values():
+        found.update(_river_lists(result))
 
-        # Wrap UTM zones in tqdm for progress bar
-        for utm in tqdm(polygons_gdf["utm"].unique(), desc="Processing UTM zones"):
-            poly_subset = polygons_gdf[polygons_gdf["utm"] == utm].copy()
-            bbox_geom = box(*poly_subset.total_bounds)
-
-            possible_idx = list(rivers_gdf.sindex.intersection(bbox_geom.bounds))
-            river_subset = rivers_gdf.iloc[possible_idx]
-
-            future = executor.submit(optimize_river_lookup, poly_subset, river_subset, x_distance, utm)
-            futures[future] = utm
-
-        for future in as_completed(futures):
-            utm_zone = futures[future]
-            try:
-                result = future.result()
-                if result is not None and not result.empty:
-                    gdfs.append(result.to_crs(4326))
-            except Exception as err:
-                logger.exception("Worker failed for UTM %s: %s", utm_zone, err)
-
-    if gdfs:
-        logger.info("Spatial matching complete for %s UTM chunks", len(gdfs))
-        return gpd.GeoDataFrame(pd.concat(gdfs, ignore_index=True), crs=4326)
-
-    logger.warning("No river matches were found for any UTM chunk")
-    empty = polygons_gdf.copy()
-    empty["river_list"] = [[] for _ in range(len(empty))]
-    return empty
+    polygons_gdf["river_list"] = [found.get(i, []) for i in polygons_gdf.index]
+    logger.info(
+        "Spatial matching complete: %s of %s polygons with a river within %s m",
+        int(polygons_gdf["river_list"].map(len).gt(0).sum()), len(polygons_gdf), x_distance,
+    )
+    return polygons_gdf
 
 
 def assign_main_riv(polygon_gdf, rivers_gdf):
@@ -200,40 +228,35 @@ def orchestrate_river_assignment(polygons_gdf, rivers_gdf, max_workers=8):
     Returns
     -------
     geopandas.GeoDataFrame
-        Polygon layer with the downstream-junction column ``NXT_DIS``.
+        Every input polygon, in its order, with the downstream-junction column ``NXT_DIS``.
+
+    The workers get each river system's IDs and downstream links only (no geometry; one groupby instead of a
+    filter of all rivers per system). Failed systems are run again (see ``_run_tasks``); one that keeps failing
+    stops the step (before, it was logged and its polygons left out).
     """
     if int(max_workers) < 1:
         raise ValueError("max_workers must be >= 1")
 
-    work_todo = polygons_gdf[polygons_gdf["river_list"].map(len) > 0].copy()
-    work_done_empty = polygons_gdf[polygons_gdf["river_list"].map(len) == 0].copy()
-    work_done_empty["NXT_DIS"] = None
+    polygons_gdf = polygons_gdf.reset_index(drop=True)
+    has_rivers = polygons_gdf["river_list"].map(len) > 0
+    polygons_gdf["NXT_DIS"] = None
+    work_todo = polygons_gdf[has_rivers]
+    topology = pd.DataFrame(rivers_gdf[["HYRIV_ID", "NEXT_DOWN", "MAIN_RIV"]])
+    rivers_of = topology.groupby("MAIN_RIV").indices
+    empty = topology.iloc[0:0]
 
-    gdfs = []
-    with ProcessPoolExecutor(max_workers=max_workers) as executor:
-        futures = {}
+    def chunk(riv):
+        pos = rivers_of.get(riv)
+        return topology.iloc[pos] if pos is not None else empty
 
-        # Wrap MAIN_RIV groups in tqdm for progress bar
-        for riv, group in tqdm(work_todo.groupby("MAIN_RIV"), desc="Processing MAIN_RIV groups"):
-            river_subset = rivers_gdf[rivers_gdf["MAIN_RIV"] == riv].copy()
-            future = executor.submit(assign_river_juncture, group.copy(), river_subset)
-            futures[future] = riv
+    args = {riv: (group.copy(), chunk(riv)) for riv, group in work_todo.groupby("MAIN_RIV")}
+    found = {}
+    for result in _run_tasks(assign_river_juncture, args, max_workers, "River systems").values():
+        found.update(result["NXT_DIS"].to_dict())
 
-        for future in as_completed(futures):
-            riv_id = futures[future]
-            try:
-                result = future.result()
-                if result is not None:
-                    gdfs.append(result)
-            except Exception as err:
-                logger.exception("Error processing River System %s: %s", riv_id, err)
-
-    if gdfs:
-        final = pd.concat(gdfs + [work_done_empty], ignore_index=True)
-        logger.info("Assigned NXT_DIS for %s polygons", len(final))
-        return gpd.GeoDataFrame(final, crs=polygons_gdf.crs, geometry="geometry")
-
-    return work_done_empty
+    polygons_gdf["NXT_DIS"] = [found.get(i) for i in polygons_gdf.index]
+    logger.info("Assigned NXT_DIS for %s polygons", int(polygons_gdf["NXT_DIS"].notna().sum()))
+    return gpd.GeoDataFrame(polygons_gdf, crs=polygons_gdf.crs, geometry="geometry")
 
 
 def main():
