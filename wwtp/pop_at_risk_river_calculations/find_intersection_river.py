@@ -128,6 +128,18 @@ def _lookup_tasks(polygons_gdf, rivers_gdf, task_polygons=TASK_POLYGONS):
     return [(lab, np.concatenate([rivers_of.get(b, empty) for b in bas]), utm) for lab, bas, utm in tasks]
 
 
+def _lookup_river_lists(polygons_gdf, rivers_gdf, x_distance, utm_epsg):
+    """Worker: optimize_river_lookup, returning only {polygon label: river list} (no geometry back to the parent)."""
+    return _river_lists(optimize_river_lookup(polygons_gdf, rivers_gdf, x_distance, utm_epsg))
+
+
+def _peak_memory_gb():
+    """Peak resident memory of this process in GB (Linux reports KB), for the log."""
+    import resource
+
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2, 1)
+
+
 def _river_lists(result):
     """{polygon label: river list} of a lookup result; a result without matches may come back as an empty frame."""
     if "river_list" not in result.columns:
@@ -173,13 +185,14 @@ def orchestrate_settlement_river_intersections(polygons_gdf, rivers_gdf, x_dista
         for n, (labels, river_pos, utm) in enumerate(tasks)
     }
     found = {}
-    for result in _run_tasks(optimize_river_lookup, args, max_workers, "River lookup").values():
-        found.update(_river_lists(result))
+    for lists in _run_tasks(_lookup_river_lists, args, max_workers, "River lookup").values():
+        found.update(lists)
+    del args
 
     polygons_gdf["river_list"] = [found.get(i, []) for i in polygons_gdf.index]
     logger.info(
-        "Spatial matching complete: %s of %s polygons with a river within %s m",
-        int(polygons_gdf["river_list"].map(len).gt(0).sum()), len(polygons_gdf), x_distance,
+        "Spatial matching complete: %s of %s polygons with a river within %s m (peak memory %s GB)",
+        int(polygons_gdf["river_list"].map(len).gt(0).sum()), len(polygons_gdf), x_distance, _peak_memory_gb(),
     )
     return polygons_gdf
 
@@ -249,13 +262,17 @@ def orchestrate_river_assignment(polygons_gdf, rivers_gdf, max_workers=8):
         pos = rivers_of.get(riv)
         return topology.iloc[pos] if pos is not None else empty
 
-    args = {riv: (group.copy(), chunk(riv)) for riv, group in work_todo.groupby("MAIN_RIV")}
+    lists = pd.DataFrame(work_todo[["river_list", "MAIN_RIV"]])  # no polygon geometry to the workers
+    args = {riv: (group[["river_list"]].copy(), chunk(riv)) for riv, group in lists.groupby("MAIN_RIV")}
     found = {}
     for result in _run_tasks(assign_river_juncture, args, max_workers, "River systems").values():
         found.update(result["NXT_DIS"].to_dict())
 
     polygons_gdf["NXT_DIS"] = [found.get(i) for i in polygons_gdf.index]
-    logger.info("Assigned NXT_DIS for %s polygons", int(polygons_gdf["NXT_DIS"].notna().sum()))
+    logger.info(
+        "Assigned NXT_DIS for %s polygons (peak memory %s GB)",
+        int(polygons_gdf["NXT_DIS"].notna().sum()), _peak_memory_gb(),
+    )
     return gpd.GeoDataFrame(polygons_gdf, crs=polygons_gdf.crs, geometry="geometry")
 
 
@@ -306,7 +323,10 @@ def main():
     polygons_gdf = gpd.read_file(polygons_path)
     river_columns = ["HYRIV_ID", "NEXT_DOWN", "MAIN_RIV", basin_col, "geometry"]
     rivers_gdf = gpd.read_file(rivers_path, columns=river_columns)
-    logger.info("Loaded %s polygons and %s river segments", len(polygons_gdf), len(rivers_gdf))
+    logger.info(
+        "Loaded %s polygons and %s river segments (peak memory %s GB)",
+        len(polygons_gdf), len(rivers_gdf), _peak_memory_gb(),
+    )
 
     # Ensure both are in EPSG:4326
     if polygons_gdf.crs is None:
