@@ -15,12 +15,18 @@ from PIL import Image
 # the map rows are dense vector PDFs written by matplotlib here; pypdf >= 6 caps content-stream parsing at
 # 2 M tokens and 75 MB of decoded output per stream as a guard against hostile files; these trusted local
 # files exceed both at basin level
-pypdf.overwrite_configuration(
-    stream_parsing_work_maximum_count=200_000_000,
-    array_based_stream_maximum_output_length=2_000_000_000,
-    zlib_maximum_output_length=2_000_000_000,
-    stream_decoding_work_maximum_length=4_000_000_000,
-)
+if hasattr(pypdf, "overwrite_configuration"):
+    pypdf.overwrite_configuration(
+        stream_parsing_work_maximum_count=200_000_000,
+        array_based_stream_maximum_output_length=2_000_000_000,
+        zlib_maximum_output_length=2_000_000_000,
+        stream_decoding_work_maximum_length=4_000_000_000,
+    )
+else:  # pypdf versions without the configuration API (e.g. 6.17) keep the limits as module constants
+    import pypdf.filters as _filters
+
+    _filters.ZLIB_MAX_OUTPUT_LENGTH = 2_000_000_000
+    _filters.MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH = 2_000_000_000
 
 ap = argparse.ArgumentParser()
 ap.add_argument("out")

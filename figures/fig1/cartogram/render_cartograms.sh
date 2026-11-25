@@ -3,8 +3,12 @@
 S="$(cd "$(dirname "$0")" && pwd)"                    # this folder: the scripts
 C="python3 $S/../fig1_config.py"                      # config.yaml, section figure1
 W="$($C cartogram_dir)"; mkdir -p "$W"; cd "$W" || exit 1   # work folder under data_dir
-python3 $S/07_cartogram.py 3 --rounds 8 --grid 1536 > svc/carto3_log.txt 2>&1
-python3 $S/07_cartogram.py 4 --rounds 10 --grid 1536 > svc/carto4_log.txt 2>&1
+# the cartograms only when missing or older than their service layer (snakemake's fig1_cartogram makes them first;
+# recomputing them here doubled the run time)
+for a in "3 8" "4 10"; do set -- $a
+  [ svc/cartogram_hybas$1.gpkg -nt svc/service_hybas$1.gpkg ] || \
+    python3 $S/07_cartogram.py $1 --rounds $2 --grid 1536 > svc/carto$1_log.txt 2>&1
+done
 mkdir -p figs2
 for lev in 3 4; do
   for v in base labels locator labels+locator truearea; do

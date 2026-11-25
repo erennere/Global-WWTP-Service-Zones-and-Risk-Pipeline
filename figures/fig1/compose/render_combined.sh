@@ -43,7 +43,11 @@ for l in $LEVELS; do
   done
   wait
   for v in $VERS; do
+    rm -f $ROOT/fig1_combined_${l}_$v.pdf $ROOT/fig1_combined_${l}_$v.png
     q python3 $S/10_compose.py $ROOT/fig1_combined_${l}_$v $R/map1_$l $R/map2_${l}_$v
+    # q hides the exit status; a missing figure must fail the run (snakemake would touch its stamp otherwise)
+    [ -s $ROOT/fig1_combined_${l}_$v.pdf ] && [ -s $ROOT/fig1_combined_${l}_$v.png ] || {
+      echo "ERROR: fig1_combined_${l}_$v was not written"; exit 1; }
   done
 done
 echo DONE

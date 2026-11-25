@@ -29,6 +29,7 @@ Usage: python 09_plot_pair.py <level 3|4|country> <out_stem> [--above50] [--scal
 import argparse, os, sys, textwrap
 import numpy as np, geopandas as gpd, pyproj
 import matplotlib as mpl
+import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 from matplotlib.colors import LinearSegmentedColormap, ListedColormap, to_hex
@@ -266,6 +267,10 @@ def draw(ax, c, ok, unc, grey, is_true, extent=None):
         rgba = np.tile(mpl.colors.to_rgba(LIGHT_C), (len(s), 1))
         rgba[:, 3] = 0.25 + 0.75 * (s - 0.25) / 0.75
         ax.scatter(x, y, s=(0.5 if extent is None else 0.9) * (0.4 + s), c=rgba, lw=0, zorder=4.5, rasterized=True)
+    if extent is not None:  # limits and aspect before the labels, whose overlap is measured on the page
+        ax.set_xlim(extent[0], extent[2])
+        ax.set_ylim(extent[1], extent[3])
+    ax.set_aspect("equal")
     if not is_true:  # names on the cartogram, where the large units are readable
         if COUNTRY:
             top = c[ok & (c.P_non > 0)].sort_values("P_non", ascending=False).head(N_COUNTRY_LABELS)
@@ -273,6 +278,7 @@ def draw(ax, c, ok, unc, grey, is_true, extent=None):
         else:
             c["p3"] = c.PFAF_ID.astype(str).str[:3].astype(int)
             items = [(c[(c.p3 == p3) & ok], lab) for p3, lab in LABELS.items()]
+        placed = []  # display boxes of the labels drawn so far (largest units first)
         for sub, lab in items:
             if sub.empty:
                 continue
@@ -281,7 +287,7 @@ def draw(ax, c, ok, unc, grey, is_true, extent=None):
             col = hit.col.iloc[0] if len(hit) else sub.loc[sub.geometry.area.idxmax(), "col"]
             r, g, b = mpl.colors.to_rgb(col)
             dark = (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.45
-            ax.text(
+            txt = ax.text(
                 pt.x,
                 pt.y,
                 lab,
@@ -291,7 +297,23 @@ def draw(ax, c, ok, unc, grey, is_true, extent=None):
                 va="center",
                 linespacing=0.95,
                 zorder=6,
+                # a halo keeps a label readable where it runs past its unit (e.g. Indonesia over the sea)
+                path_effects=[pe.withStroke(linewidth=1.0, foreground=col if dark else "white")],
             )
+            # a label that would overlap one already drawn (Vietnam and the Philippines) moves up or down by its
+            # own height; if both still overlap it is left out
+            renderer = ax.figure.canvas.get_renderer()
+            box0 = txt.get_window_extent(renderer)
+            to_data = ax.transData.inverted()
+            step = to_data.transform((0, box0.height * 1.05))[1] - to_data.transform((0, 0))[1]
+            for dy in (0, step, -step):
+                txt.set_y(pt.y + dy)
+                bb = txt.get_window_extent(renderer)
+                if not any(bb.overlaps(q) for q in placed):
+                    placed.append(bb)
+                    break
+            else:
+                txt.remove()
     if extent is not None:
         ax.set_xlim(extent[0], extent[2])
         ax.set_ylim(extent[1], extent[3])
