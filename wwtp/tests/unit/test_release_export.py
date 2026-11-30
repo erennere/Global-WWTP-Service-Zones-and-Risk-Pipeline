@@ -7,6 +7,7 @@ import pytest
 from shapely.geometry import Point
 
 from wwtp import release_export as rx
+from wwtp.data_merge import discharge as dis
 from wwtp.starter import load_config
 
 pytestmark = pytest.mark.unit
@@ -17,7 +18,7 @@ FACILITY = "Identification de l'installation/ Facility Identification"
 def _layer(cfg):
     """A population layer with every column the export reads: one plant per source dataset."""
     renames = {new: old for old, new in cfg["renames"].items()}
-    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"]}
+    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"], *dis.OUTPUT_COLUMNS}
     columns = [renames[c] if c in renames else c for c in cfg["columns"] if c not in derived]
     columns += list(cfg["hw_id_columns"])
     columns += [c for rule in cfg["sources"] for c in [*rule["present"], *rule["id_columns"], *rule["where"]]]
@@ -40,7 +41,17 @@ def _layer(cfg):
     data["WKT_WWTP"] = [f"POINT ({x} 0)" for x in range(len(rows))]
     data["weights"] = [0.2] * len(rows)
     data["2024_zonal_sum"] = np.arange(len(rows), dtype=float)
+    data["HYRIV_ID"] = [10_000 + x for x in range(len(rows))]  # HydroWASTE's reach
     return gpd.GeoDataFrame(data, geometry=[Point(x, 0).buffer(0.4) for x in range(len(rows))], crs=4326)
+
+
+def _discharge(layer):
+    """Discharge columns as ``discharge.assign`` returns them: our reach 20_000 + x for the plant at x."""
+    n = len(layer)
+    out = pd.DataFrame({c: [None] * n for c in dis.OUTPUT_COLUMNS}, index=layer.index)
+    out["HYRIV_ID"] = out["LARGE_HYRIV_ID"] = out["FIRST_HYRIV_ID"] = [20_000 + x for x in range(n)]
+    out["DIS_TYPE"], out["DIS_CHECK"] = dis.RIVER, dis.PASSED
+    return dis.typed(out)
 
 
 def _by_point(areas):
@@ -51,7 +62,7 @@ def test_two_layers_with_the_columns_in_order():
     cfg = load_config("release_export")
     layer = _layer(cfg)
     layer.loc[3, "geometry"] = None  # no service area: left out
-    areas, points = rx.build(layer, cfg, np.full(len(layer), 100.0))
+    areas, points = rx.build(layer, cfg, np.full(len(layer), 100.0), _discharge(layer))
 
     assert list(areas.columns) == [*cfg["columns"], "geometry"]
     assert list(points.columns) == [c for c in cfg["columns"] if c != "WKT_WWTP"] + ["WKT_SERVICE_AREA", "geometry"]
@@ -65,7 +76,7 @@ def test_two_layers_with_the_columns_in_order():
 
 def test_every_plant_is_traced_to_its_dataset_and_its_id_there():
     cfg = load_config("release_export")
-    by = _by_point(rx.build(_layer(cfg), cfg, np.ones(9))[0])
+    by = _by_point(rx.build(_layer(cfg), cfg, np.ones(9), _discharge(_layer(cfg)))[0])
 
     def source(x):
         row = by.loc[f"POINT ({x} 0)"]
@@ -85,7 +96,7 @@ def test_every_plant_is_traced_to_its_dataset_and_its_id_there():
 def test_weights_are_the_size_weights_normalised_within_the_basin():
     cfg = load_config("release_export")
     sizes = np.array([100.0, 400.0, 900.0, 1.0, 100.0, 1.0, 1.0, 1.0, 1.0])
-    by = _by_point(rx.build(_layer(cfg), cfg, sizes)[0])
+    by = _by_point(rx.build(_layer(cfg), cfg, sizes, _discharge(_layer(cfg)))[0])
     assert by.loc["POINT (2 0)", "weights"] == pytest.approx(30 / 40)  # AE basin 1: sqrt 900 and sqrt 100
     assert by.loc["POINT (4 0)", "weights"] == pytest.approx(10 / 40)
     assert by.loc[["POINT (0 0)", "POINT (1 0)"], "weights"].tolist() == pytest.approx([10 / 30, 20 / 30])
@@ -94,15 +105,25 @@ def test_weights_are_the_size_weights_normalised_within_the_basin():
 def test_a_missing_column_stops_the_export():
     cfg = load_config("release_export")
     with pytest.raises(KeyError, match="uwwName"):
-        rx.build(_layer(cfg).drop(columns=["uwwName"]), cfg, np.ones(9))
+        rx.build(_layer(cfg).drop(columns=["uwwName"]), cfg, np.ones(9), _discharge(_layer(cfg)))
 
 
 def test_both_layers_are_written(tmp_path):
     import pyogrio
 
     cfg = load_config("release_export")
-    areas, points = rx.build(_layer(cfg), cfg, np.ones(9))
+    areas, points = rx.build(_layer(cfg), cfg, np.ones(9), _discharge(_layer(cfg)))
     path = tmp_path / "release.gpkg"
     rx.write(areas, points, cfg, str(path))
     assert sorted(name for name, _ in pyogrio.list_layers(path)) == ["WWTP_LOCATIONS", "WWTP_SERVICE_AREAS"]
     assert len(gpd.read_file(path, layer="WWTP_LOCATIONS")) == 9
+
+
+def test_our_reach_is_hyriv_id_and_hydrowastes_keeps_the_hw_name():
+    cfg = load_config("release_export")
+    layer = _layer(cfg)
+    layer.loc[3, "geometry"] = None  # left out: the discharge rows must follow the plants that stay
+    by = _by_point(rx.build(layer, cfg, np.ones(9), _discharge(layer))[0])
+    assert by.loc["POINT (5 0)", "HYRIV_ID"] == 20_005 and by.loc["POINT (5 0)", "HW_HYRIV_ID"] == 10_005
+    assert by.loc["POINT (8 0)", "HYRIV_ID"] == 20_008
+    assert str(by["HYRIV_ID"].dtype) == "Int64" and (by["DIS_CHECK"] == dis.PASSED).all()

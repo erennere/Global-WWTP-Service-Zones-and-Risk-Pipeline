@@ -21,6 +21,9 @@ As the first release (Desktop/log/column_trim.ipynb, Sep 2026), with these chang
 - ``HW_WASTE_ID`` is the plant's HydroWASTE ID wherever one is known (``hw_id_columns``, ``hw_id_pattern``):
   from ``OLD_WASTE_ID`` (where national register plants carry their register ID instead) or the HydroWASTE
   ID the US file records (``HW_unique_ID``).
+- Where each plant's wastewater reaches a river or the sea (Eren, 30 Nov 2026): the columns of
+  ``wwtp.data_merge.discharge`` (section ``discharge``), computed from the plant points: HYRIV_ID and
+  RIVER_DIS are now ours for every plant; HydroWASTE's own are HW_HYRIV_ID and HW_RIVER_DIS (``renames``).
 - ``weights`` (``weights_from_size``): the Voronoi weight the run used, sqrt(plant size in people), normalised
   within the plant's basin (``HYBAS_ID``), as the format's documentation describes the column. The layer's
   own ``weights`` hold 1/n for weight_method size. The sizes are recomputed with the variant's settings, and
@@ -42,6 +45,8 @@ import numpy as np
 import pandas as pd
 from shapely import from_wkt, to_wkt
 
+from .data_merge.discharge import OUTPUT_COLUMNS as DISCHARGE_COLUMNS
+from .data_merge.discharge import assign as assign_discharge
 from .pipelines import create_pop_output_paths
 from .service_areas.size import calculate_buffer, plant_size_people
 from .starter import add_standard_override_arguments, load_config, parse_config_overrides
@@ -104,14 +109,15 @@ def basin_weights(sizes, basins):
     return (root / root.groupby(basins, dropna=False).transform("sum")).to_numpy()
 
 
-def build(gdf, cfg, sizes=None):
+def build(gdf, cfg, sizes=None, discharge=None):
     """The two layers (service areas, points) of the release format from a population layer.
 
     ``sizes``: the plant sizes in people, one per row of ``gdf`` (needed with ``weights_from_size``).
+    ``discharge``: the discharge columns (``wwtp.data_merge.discharge.assign``), one row per row of ``gdf``.
     """
     columns, renames = list(cfg["columns"]), dict(cfg["renames"])
     source_of = {**{c: c for c in columns}, **{new: old for old, new in renames.items()}}
-    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"]}
+    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"], *DISCHARGE_COLUMNS}
     needed = [source_of[c] for c in columns if c not in derived] + list(cfg["hw_id_columns"])
     needed += [c for rule in cfg["sources"] for c in [*rule["present"], *rule["id_columns"], *rule["where"]]]
     missing = sorted({c for c in needed if c not in gdf.columns and c not in derived})
@@ -127,6 +133,8 @@ def build(gdf, cfg, sizes=None):
     for column in columns:
         if column in cfg["empty_columns"]:
             out[column] = np.nan
+        elif column in DISCHARGE_COLUMNS:
+            out[column] = discharge[column].iloc[np.flatnonzero(keep)].set_axis(out.index)
         elif column not in derived:
             out[column] = gdf[source_of[column]].to_numpy()
     out["HW_WASTE_ID"] = hw_ids(gdf, cfg["hw_id_columns"], cfg["hw_id_pattern"]).to_numpy()
@@ -180,7 +188,11 @@ def main():
     sizes = (
         plant_sizes(gdf, load_config(script_name="create_voronoi", **overrides)) if cfg["weights_from_size"] else None
     )
-    areas, points = build(gdf, cfg, sizes)
+    wkt = gdf["WKT_WWTP"].astype(object)
+    wkt = wkt.where(wkt.notna() & ~wkt.isin(cfg["missing_text"]), None)
+    plants = gpd.GeoSeries(from_wkt(wkt.to_numpy()), index=gdf.index, crs=gdf.crs)
+    discharge = assign_discharge(plants, load_config(script_name="discharge"))
+    areas, points = build(gdf, cfg, sizes, discharge)
     write(areas, points, cfg, target)
     counts = areas.groupby(areas["SOURCE_DS"].fillna("none"))["SOURCE_ID"].agg(["size", "count"])
     logger.info("%d plants; per SOURCE_DS plants and plants with a SOURCE_ID:\n%s", len(areas), counts.to_string())

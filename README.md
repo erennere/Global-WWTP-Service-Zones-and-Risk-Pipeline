@@ -305,7 +305,8 @@ The pipeline relies on input data artifacts. Without these files or their config
 | `data/cleaned_hydrowaste.csv` | weighted Voronoi input features | present |
 | `data/bboxes.csv` | weighted Voronoi support table | present |
 | `data/cities.csv` | optional city-based Voronoi approach | present |
-| `data/hydrorivers.gpkg` | river assignment and downstream risk chain | missing |
+| `data/hydrorivers.gpkg` | river assignment and downstream risk chain, discharge columns of the release (`discharge`, with its spatial index) | missing |
+| `data/hydrosheds_v11/` | discharge columns of the release: HydroSHEDS v1.1 flow directions, accumulation, mask | downloaded by `snakemake hydrosheds` |
 | `data/extra_points/UWWTD_TreatmentPlants.gpkg` | EU validation comparison | present |
 | `data/boundaries/ne_110m_admin_0_countries.shp` (+ sidecars) | figures and country overlays | present |
 

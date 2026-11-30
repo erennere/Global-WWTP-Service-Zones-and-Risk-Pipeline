@@ -462,6 +462,35 @@ class ReleaseExport(RunParams):
         return self
 
 
+class Discharge(Section):
+    """Where each plant's wastewater reaches a river or the sea (wwtp/data_merge/discharge.py)."""
+
+    continents_3s: list[Literal["af", "as", "au", "eu", "na", "sa"]] = Field(min_length=1)
+    url_3s: str
+    url_15s: str
+    request_timeout_seconds: PositiveInt
+    max_land_move_m: NonNegativeFloat
+    max_path_km: PositiveFloat
+    area_low: Annotated[float, Field(gt=0, le=1)]
+    area_high: Annotated[float, Field(ge=1)]
+    headwater_start_km2: PositiveFloat
+    larger_river_radius_km: NonNegativeFloat
+    main_option: Literal["first_river", "larger_river"]
+    block_deg: PositiveFloat
+    min_share_ok: Fraction
+    report_max_hops: PositiveInt
+    paths: Paths
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        for name, url in (("url_3s", self.url_3s), ("url_15s", self.url_15s)):
+            if "{layer}" not in url or "{region}" not in url:
+                raise ValueError(f"{name} must hold {{layer}} and {{region}}")
+        if self.larger_river_radius_km > self.max_path_km:
+            raise ValueError("larger_river_radius_km must not exceed max_path_km (the window holds max_path_km)")
+        return self
+
+
 class RasterAnnotations(Strict):
     max_workers: PositiveInt
     random_seed: int
@@ -994,6 +1023,7 @@ OneTimeStage = Literal[
     "national_plants",
     "work_list",
     "plants_v3",
+    "discharge_release",
 ]
 
 
@@ -1111,6 +1141,7 @@ SECTIONS: dict[str, type[Section]] = {
     "create_voronoi": CreateVoronoi,
     "add_pop": AddPop,
     "release_export": ReleaseExport,
+    "discharge": Discharge,
     "create_rasters": CreateRasters,
     "find_unserved_pop": FindUnservedPop,
     "find_diff_pop": FindDiffPop,

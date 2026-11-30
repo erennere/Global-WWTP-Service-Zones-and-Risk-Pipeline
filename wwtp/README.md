@@ -59,7 +59,8 @@ These are the input data artifacts resolved from `config.yaml` that the reposito
 | `../data/cleaned_hydrowaste.csv` | core Voronoi source table | present |
 | `../data/bboxes.csv` | Voronoi support table | present |
 | `../data/cities.csv` | city-based Voronoi approach input | present |
-| `../data/hydrorivers.gpkg` | river assignment and downstream-risk calculations | missing |
+| `../data/hydrorivers.gpkg` | river assignment and downstream-risk calculations, discharge columns of the release (`discharge`, with its spatial index) | missing |
+| `../data/hydrosheds_v11/` | discharge columns of the release: HydroSHEDS v1.1 flow directions, accumulation, mask | downloaded by `snakemake hydrosheds` |
 | `../data/extra_points/UWWTD_TreatmentPlants.gpkg` | EU validation reference | present |
 | `../data/boundaries/ne_110m_admin_0_countries.shp` (+ sidecars) | country overlays for figure scripts | present |
 

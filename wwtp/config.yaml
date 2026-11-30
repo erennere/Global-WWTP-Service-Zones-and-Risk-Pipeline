@@ -962,10 +962,17 @@ release_export:
   layers: {areas: 'WWTP_SERVICE_AREAS', points: 'WWTP_LOCATIONS'}
   # The attribute columns of both layers (the points layer: without WKT_WWTP, WKT_SERVICE_AREA last), named
   # after `renames`; HW_WASTE_ID, SOURCE_DS and SOURCE_ID are derived (below), empty_columns are in the format but
-  # not computed. SOURCE_ID is new (v3); the rest as in the first release
+  # not computed. SOURCE_ID is new (v3); the rest as in the first release. The discharge columns (HYRIV_ID to
+  # LARGE_DIST_KM) are computed for every plant (section discharge, wwtp/data_merge/discharge.py; Eren, 30 Nov
+  # 2026), the two discharge points also as WKB (hex text); HydroWASTE's own HYRIV_ID and RIVER_DIS are
+  # HW_HYRIV_ID and HW_RIVER_DIS (renames)
   columns: [
     'WASTE_ID', 'WKT_WWTP', 'ISO_2', 'HYBAS_ID', 'HW_WASTE_ID', 'SOURCE', 'ORG_ID', 'WWTP_NAME', 'COUNTRY',
-    'CNTRY_ISO', 'QUAL_LOC', 'STATUS', 'POP_SERVED', 'QUAL_POP', 'LEVEL', 'HYRIV_ID', 'RIVER_DIS', 'epsg',
+    'CNTRY_ISO', 'QUAL_LOC', 'STATUS', 'POP_SERVED', 'QUAL_POP', 'LEVEL',
+    'HYRIV_ID', 'RIVER_DIS', 'DIS_TYPE', 'DIS_CHECK', 'DIS_PATH_KM',
+    'FIRST_HYRIV_ID', 'FIRST_RIVER_DIS', 'FIRST_LON', 'FIRST_LAT', 'FIRST_WKB',
+    'LARGE_HYRIV_ID', 'LARGE_RIVER_DIS', 'LARGE_LON', 'LARGE_LAT', 'LARGE_WKB', 'LARGE_DIST_KM',
+    'HW_HYRIV_ID', 'HW_RIVER_DIS', 'epsg',
     'uwwState', 'repCode', 'aggCode', 'uwwCode', 'uwwName', 'uwwCapacity', 'uwwPrimaryTreatment',
     'uwwSecondaryTreatment', 'uwwOtherTreatment', 'num_detection_circle', 'num_detection_rect', 'num_detections',
     'diameters', 'round_area', 'rect_area', 'total_area', 'basin_area', 'weights', 'buffer_length',
@@ -979,7 +986,7 @@ release_export:
     '2028_zonal_sum', '2028_zonal_std', '2029_zonal_sum', '2029_zonal_std', '2030_zonal_sum', '2030_zonal_std',
     'SOURCE_DS', 'SOURCE_ID'
   ]
-  renames: {wwtp_area_rect_2: 'rect_area'}
+  renames: {wwtp_area_rect_2: 'rect_area', HYRIV_ID: 'HW_HYRIV_ID', RIVER_DIS: 'HW_RIVER_DIS'}
   # Text an earlier stage wrote for a missing value ('<NA>' in uwwCode, WWTP_NAME and 184 other columns of
   # all_merged_v2 and v3; the first release has it too, 552 plants labelled UWW for it): a missing value
   missing_text: ['<NA>', 'nan', 'NaN', 'None']
@@ -1033,6 +1040,44 @@ release_export:
     voronoi_dir: null
     pop_output_dir: null
     release_filepath: '{data_dir}/release/HeiGIT_WWTP_v{version}_lvl{level}_bf{buffer}_{weight_type}{weight_func}.gpkg'
+
+# Where each plant's wastewater reaches a river or the sea (wwtp/data_merge/discharge.py; Eren, 30 Nov 2026):
+# downhill on HydroSHEDS v1.1 flow directions to HydroRIVERS, with a safety check, then the larger river within
+# a radius (HydroWASTE's rule). release_export computes the columns for every release; `python -m
+# wwtp.data_merge.discharge release` adds them to the existing release file (one-time stage discharge_release).
+discharge:
+  # 3 arc-second rasters (about 90 m, below 60°N) of these HydroSHEDS regions; 15 arc-seconds: the whole globe
+  continents_3s: ['af', 'as', 'au', 'eu', 'na', 'sa']
+  url_3s: 'https://data.hydrosheds.org/file/hydrosheds-v1-{layer}/{region}_{layer}_3s.zip'
+  url_15s: 'https://data.hydrosheds.org/file/hydrosheds-v1-{layer}/hyd_{region}_{layer}_15s.zip'
+  request_timeout_seconds: 600
+  # A plant point in the sea or outside the data moves to the nearest land cell within this distance
+  max_land_move_m: 1000
+  # A path this long without a river that fits: the first river it touched (check failed), or none
+  max_path_km: 50
+  # Safety check: a reach is taken when the land draining to the path's cell lies between area_low x the
+  # reach's area at its start (the reaches flowing into it; headwater_start_km2 for a first reach, at most its
+  # own area: HydroRIVERS starts rivers at 10 km² or 0.1 m³/s) and area_high x its area at its end (UPLAND_SKM)
+  area_low: 0.7
+  area_high: 1.3
+  headwater_start_km2: 10
+  # Larger river: from the first river downstream while the reach comes within this distance of the plant, the
+  # reach with the largest discharge (HydroWASTE's radius: 10 km)
+  larger_river_radius_km: 10
+  # Which option fills HYRIV_ID and RIVER_DIS: first_river (downhill only) or larger_river
+  main_option: 'larger_river'
+  # Plants are traced in blocks of this many degrees (one raster window each)
+  block_deg: 1
+  # The release step stops before writing when fewer plants than this share reached a river that passed the
+  # check (or the 15 arc-second grid's first river), the sea or a sink
+  min_share_ok: 0.8
+  # Report: how far down HydroRIVERS (reaches) our reach and HydroWASTE's are compared
+  report_max_hops: 500
+  paths:
+    data_dir: null
+    hydrosheds_dir: '{data_dir}/hydrosheds_v11'
+    rivers: '{data_dir}/hydrorivers.gpkg'
+    report: '{data_dir}/release/discharge_report.csv'
 
 create_rasters:
   level: null
@@ -2061,7 +2106,8 @@ workflow:
   # 'annotations'; without the images: 'annotation_context' = osm_planet + annotation_grids +
   # wastewater_join; the text overlay: 'annotation_overlay' = download_bing_annotate)
   # download_pop, and the plant list v3 ('work_list' = national_plants + make_work_list;
-  # 'plants_v3' = make_plants_v3). A run takes their outputs as they are and
+  # 'plants_v3' = make_plants_v3), and 'discharge_release' (the discharge columns added to the existing
+  # release file). A run takes their outputs as they are and
   # never schedules them, unless they are listed here or named for one run:
   #   snakemake analysis --config run_once=annotations,download_pop   (targets before --config)
   # Their outputs must then exist (all_annotated_v2.gpkg, the download_pop stamp).
@@ -2084,7 +2130,9 @@ workflow:
     combine_watersheds: {threads: 4, mem_mb: 32768, runtime: 1440}
     create_voronoi: {threads: 16, mem_mb: 196608, runtime: 2880}
     add_pop: {threads: 8, mem_mb: 196608, runtime: 2880}  # 16 years (2015-2030)
-    release_export: {threads: 1, mem_mb: 32768, runtime: 120}
+    release_export: {threads: 16, mem_mb: 65536, runtime: 240}  # with the discharge columns
+    hydrosheds: {threads: 4, mem_mb: 16384, runtime: 1440}
+    discharge_release: {threads: 16, mem_mb: 65536, runtime: 240}
     create_rasters: {threads: 16, mem_mb: 196608, runtime: 2880}
     find_unserved_pop: {threads: 8, mem_mb: 131072, runtime: 2880}  # whole islands as WKT (India alone: 0.56 GB)
     assign_rivers_to_basin: {threads: 16, mem_mb: 65536, runtime: 2880}

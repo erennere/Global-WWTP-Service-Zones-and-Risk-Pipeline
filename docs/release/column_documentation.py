@@ -67,7 +67,8 @@ def table(rows, header=("Column", "Description")):
 def build_html(path, measure):
     name = os.path.basename(path)
     df = pyogrio.read_dataframe(path, layer="WWTP_SERVICE_AREAS", read_geometry=False,
-                                columns=["ISO_2", "HYBAS_ID", "SOURCE_DS", "SOURCE_ID", "2024_zonal_sum"])  # fmt: skip
+                                columns=["ISO_2", "HYBAS_ID", "SOURCE_DS", "SOURCE_ID", "2024_zonal_sum",
+                                         "DIS_TYPE", "DIS_CHECK"])  # fmt: skip
     fields = pyogrio.read_info(path, layer="WWTP_SERVICE_AREAS")["fields"]
     years = sorted(int(f[:4]) for f in fields if re.fullmatch(r"\d{4}_zonal_sum", f) and f != "2014_zonal_sum")
     span = f"{years[0]}&ndash;{years[-1]}"
@@ -138,8 +139,48 @@ def build_html(path, measure):
         (code("QUAL_POP"), "Quality/confidence flag for the population-served estimate (reported vs. "
          "modeled/estimated); value 4 (people within 11 km of the plant) is not used as a plant size."),
         (code("LEVEL"), "Level of wastewater treatment applied (e.g. advanced, secondary, primary, none, or unknown)."),
-        (code("HYRIV_ID"), "ID of the HydroRIVERS river reach the plant's effluent discharges into."),
-        (code("RIVER_DIS"), "Mean annual discharge (m&sup3;/s) of that river at the discharge point."),
+        (code("HW_HYRIV_ID"), f"HydroWASTE's own estimate of the HydroRIVERS reach the plant's effluent discharges "
+         f"into (its {code('HYRIV_ID')}; ours: Discharge location columns)."),
+        (code("HW_RIVER_DIS"), f"Mean annual discharge (m&sup3;/s) of that reach (HydroWASTE's {code('RIVER_DIS')})."),
+    ])  # fmt: skip
+    dis_cfg = load_config("discharge")
+    radius = f"{dis_cfg['larger_river_radius_km']:g} km"
+    main = {"first_river": "first river", "larger_river": "larger river"}[dis_cfg["main_option"]]
+    dis_counts = ", ".join(f"{t}: {k:,}" for t, k in df["DIS_TYPE"].value_counts().items())
+    check_counts = ", ".join(f"{t}: {k:,}" for t, k in df["DIS_CHECK"].value_counts().items())
+    discharge_method = (
+        "<p>Where each plant's wastewater reaches a river or the sea, two ways. <b>First river</b>: downhill from the "
+        "plant along the flow directions of HydroSHEDS v1.1 (3 arc-seconds, about 90 m; north of 60&deg;N 15 "
+        "arc-seconds) to the first HydroRIVERS reach. A reach is taken only if the land draining to the path fits "
+        f"the reach (a safety check, so that a creek running beside a big river is not given to the big river before "
+        f"it joins it). <b>Larger river</b>: from the first river downstream, the reach with the largest discharge "
+        f"that still comes within {radius} of the plant, at its point closest to the plant (HydroWASTE's rule of "
+        f"larger rivers first, on the river the water reaches). {code('HYRIV_ID')} and {code('RIVER_DIS')} hold the "
+        f"{main}. Ends: {dis_counts}. Check: {check_counts}.</p>"
+    )  # fmt: skip
+    discharge = table([
+        (code("HYRIV_ID"), f"ID of the HydroRIVERS reach the plant's wastewater discharges into ({main}, below)."),
+        (code("RIVER_DIS"), "Mean annual discharge (m&sup3;/s) of that reach (HydroRIVERS DIS_AV_CMS)."),
+        (code("DIS_TYPE"), "Where the downhill path ends: river, sea, inland_sink (a basin without outflow), or none "
+         "(no river within the path's maximum length, or no data)."),
+        (code("DIS_CHECK"), "The safety check: passed (the river fits the land draining to the path), failed (none "
+         "fitted within the maximum length: the first reach the path touched), not_needed (15 arc-second grid, on "
+         "which HydroRIVERS was drawn), no_river (sea or inland sink first), no_data (no land data near the plant), error "
+         "(the computation failed for the plant's area)."),
+        (code("DIS_PATH_KM"), "Length of the downhill path from the plant to the first river (or the sea or sink), km."),
+        (code("FIRST_HYRIV_ID"), "First river: the HydroRIVERS reach the downhill path reaches."),
+        (code("FIRST_RIVER_DIS"), "First river: its mean annual discharge (m&sup3;/s)."),
+        (code("FIRST_LON"), "First river: longitude of the point where the path reaches it (or the sea or sink)."),
+        (code("FIRST_LAT"), "First river: latitude of that point."),
+        (code("FIRST_WKB"), "First river: that point as a geometry, WKB (EPSG:4326) written as hexadecimal text "
+         "(e.g. shapely.from_wkb or GeoSeries.from_wkb read it)."),
+        (code("LARGE_HYRIV_ID"), f"Larger river: the reach with the largest discharge downstream of the first river "
+         f"within {radius} of the plant (the first river where none is nearer)."),
+        (code("LARGE_RIVER_DIS"), "Larger river: its mean annual discharge (m&sup3;/s)."),
+        (code("LARGE_LON"), "Larger river: longitude of its point closest to the plant."),
+        (code("LARGE_LAT"), "Larger river: latitude of that point."),
+        (code("LARGE_WKB"), "Larger river: that point as a geometry, WKB (EPSG:4326, hexadecimal text)."),
+        (code("LARGE_DIST_KM"), "Larger river: straight-line distance from the plant to that point, km."),
     ])  # fmt: skip
     seg = table([
         (code("num_detection_circle"), "Number of circular tank/basin detections found for this plant."),
@@ -205,6 +246,9 @@ def build_html(path, measure):
         f"plant's ID there. {code('HW_WASTE_ID')} also for US plants matched to HydroWASTE.</li>"
         f"<li>Service areas confined to HydroBASINS level 6 (was 9); radius and weights from the plant size in people "
         f"({code('buffer_length')}, {code('weights')}), no longer from the tanks and the basin area.</li>"
+        f"<li>Where each plant's wastewater reaches a river or the sea, for every plant (Discharge location columns): "
+        f"{code('HYRIV_ID')} and {code('RIVER_DIS')} are now ours; HydroWASTE's are {code('HW_HYRIV_ID')} and "
+        f"{code('HW_RIVER_DIS')}.</li>"
         f"<li>Text such as &lsquo;&lt;NA&gt;&rsquo; that stood for a missing value in the first release (e.g. in "
         f"{code('uwwCode')}, {code('WWTP_NAME')}) is now empty.</li>"
         "</ul>"
@@ -249,6 +293,8 @@ matching plant point written out as WKT text.</li></ol>
 <p class="src">Source: EEA/EIONET UWWTD Art. 15 reporting &mdash; UWWTPs table definition.</p>
 <h2>HydroWASTE columns</h2>{hw}
 <p class="src">Source: HydroWASTE v1.0 (Ehalt Macedo et al., 2022).</p>
+<h2>Discharge location columns</h2>{discharge_method}{discharge}
+<p class="src">Sources: HydroSHEDS v1.1 and HydroRIVERS v1.0 (Lehner et al., 2008; Lehner &amp; Grill, 2013).</p>
 <h2>Segmentation model columns</h2>
 <p>Detections of individual treatment tanks/basins in satellite imagery, split by shape.</p>{seg}
 <h2>Annotation stage columns</h2>{ann}
