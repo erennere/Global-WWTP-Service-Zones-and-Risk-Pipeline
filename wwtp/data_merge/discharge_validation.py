@@ -1,8 +1,8 @@
 """The discharge locations of the release against real, reported outfalls (stage discharge_validation).
 
 Settings: config.yaml, section ``discharge_validation`` (and ``discharge`` for the tracing). Command:
-``python -m wwtp.data_merge.discharge_validation``; Snakemake: ``snakemake discharge_validation --config
-run_once=discharge_validation``.
+``python -m wwtp.data_merge.discharge_validation``; Snakemake: ``snakemake discharge_validation`` (runs again
+whenever the release file changes).
 
 Real outfalls (the truth):
 
@@ -12,6 +12,9 @@ Real outfalls (the truth):
 - Canada: the WSER identification file of national_data (``paths.wser``), linked by the facility ID (our
   plants with SOURCE_DS CA_WSER); the discharge-point columns are found by ``wser_lat_pattern`` /
   ``wser_lon_pattern``. When the file or the columns are missing, its columns are logged and Canada is left out.
+- United States: EPA ECHO ICIS-NPDES (weekly; ``echo_outfalls_url``, ``echo_npdes_url``, downloaded once into
+  ``paths.echo_dir``): the external outfalls of active individual sewage treatment permits, linked to our US plant
+  nearest to the permit holder's location (``us_match_m``; one to one). Missing columns are logged, the US left out.
 
 An outfall reported within ``at_plant_m`` of our plant, or of the plant's location as the UWWTD reports it, is the
 plant's own location, not an outfall: it is left
@@ -43,6 +46,7 @@ import logging
 import multiprocessing
 import os
 import re
+import zipfile
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 
@@ -51,6 +55,7 @@ import numpy as np
 import pandas as pd
 import pyogrio
 from pyproj import Geod
+from scipy.spatial import cKDTree
 from shapely.ops import nearest_points
 
 from ..starter import load_config
@@ -151,6 +156,105 @@ def plant_keys(points):
         pd.DataFrame({"plant": points.index, "source": "CA_WSER", "key": wser.astype(str).str.strip()})[wser.notna()],
     ])  # fmt: skip
     return keys[keys["key"].ne("") & keys["key"].ne("nan")]
+
+
+def fetch_file(session, url, path, cfg):
+    """``url`` into ``path`` unless it is there."""
+    if os.path.exists(path):
+        return
+    logger.info("downloading %s", url)
+    with session.get(url, stream=True, timeout=int(cfg["request_timeout_seconds"])) as response:
+        response.raise_for_status()
+        with atomic_output(path) as tmp, open(tmp, "wb") as out:
+            for chunk in response.iter_content(chunk_size=1 << 22):
+                out.write(chunk)
+
+
+def zip_csv(path, name, columns, cfg):
+    """The CSV ``name`` inside the zip ``path`` (columns ``columns``, as text, chunk by chunk); None (columns
+    logged) when it lacks one of them."""
+    with zipfile.ZipFile(path) as zf:
+        members = [m for m in zf.namelist() if m.split("/")[-1].upper() == name.upper()]
+        if len(members) != 1:
+            logger.warning("%s: no single %s inside (%s)", path, name, zf.namelist())
+            return None
+        with zf.open(members[0]) as f:
+            header = pd.read_csv(f, nrows=0, encoding=cfg["echo_encoding"]).columns
+        missing = [c for c in columns if c not in header]
+        if missing:
+            logger.warning("%s: %s lacks %s; its columns: %s", path, name, missing, list(header))
+            return None
+        with zf.open(members[0]) as f:
+            return pd.concat(pd.read_csv(f, usecols=columns, dtype=str, encoding=cfg["echo_encoding"],
+                                         chunksize=500_000), ignore_index=True)  # fmt: skip
+
+
+def unit_xyz(lon, lat):
+    lon, lat = np.radians(np.asarray(lon, float)), np.radians(np.asarray(lat, float))
+    return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+
+def load_us(points, cfg):
+    """US: EPA ECHO ICIS-NPDES. The external outfalls (permitted-feature coordinates) of active individual sewage
+    treatment permits (SIC ``echo_sic`` or NAICS ``echo_naics``), linked to our plant nearest to the permit
+    holder's location (ICIS_FACILITIES) within ``us_match_m``, one permit per plant and one plant per permit.
+    Rows: plant + TRUTH_COLUMNS + REPORTED_PLANT (the permit holder's location); empty (logged) without the data."""
+    empty = pd.DataFrame(columns=["plant", *TRUTH_COLUMNS, *REPORTED_PLANT])
+    folder = cfg["paths"]["echo_dir"]
+    os.makedirs(folder, exist_ok=True)
+    session = requests_session_with_retries()
+    outfalls_zip, npdes_zip = (
+        os.path.join(folder, "npdes_outfalls_layer.zip"),
+        os.path.join(folder, "npdes_downloads.zip"),
+    )
+    fetch_file(session, cfg["echo_outfalls_url"], outfalls_zip, cfg)
+    fetch_file(session, cfg["echo_npdes_url"], npdes_zip, cfg)
+    o = zip_csv(outfalls_zip, "NPDES_OUTFALLS_LAYER.csv", ["EXTERNAL_PERMIT_NMBR", "PERMIT_TYPE_CODE",
+                "PERMIT_STATUS_CODE", "SIC_CODES", "NAICS_CODES", "PERM_FEATURE_NMBR", "LATITUDE83", "LONGITUDE83",
+                "SUB_TYPE_DESC", "LATLONG_TYPE"], cfg)  # fmt: skip
+    f = zip_csv(npdes_zip, "ICIS_FACILITIES.csv", ["NPDES_ID", "GEOCODE_LATITUDE", "GEOCODE_LONGITUDE"], cfg)
+    if o is None or f is None:
+        logger.warning("United States left out")
+        return empty
+    sewage = o["SIC_CODES"].fillna("").str.contains(cfg["echo_sic"]) | o["NAICS_CODES"].fillna("").str.contains(
+        cfg["echo_naics"]
+    )
+    keep = (
+        sewage
+        & o["PERMIT_TYPE_CODE"].isin(cfg["echo_permit_types"])
+        & ~o["PERMIT_STATUS_CODE"].isin(cfg["echo_inactive_status"])
+        & o["SUB_TYPE_DESC"].eq(cfg["echo_outfall_type"])
+        & o["LATLONG_TYPE"].fillna("").str.contains(cfg["echo_feature_pattern"], regex=True)
+    )
+    o = o[keep].assign(
+        lon=pd.to_numeric(o["LONGITUDE83"], errors="coerce"), lat=pd.to_numeric(o["LATITUDE83"], errors="coerce")
+    )
+    o = o.dropna(subset=["lon", "lat"])
+    f = f.assign(plant_lon=pd.to_numeric(f["GEOCODE_LONGITUDE"], errors="coerce"),
+                 plant_lat=pd.to_numeric(f["GEOCODE_LATITUDE"], errors="coerce"))  # fmt: skip
+    f = (
+        f[f["NPDES_ID"].isin(o["EXTERNAL_PERMIT_NMBR"])]
+        .dropna(subset=["plant_lon", "plant_lat"])
+        .drop_duplicates("NPDES_ID")
+    )
+    us = points[points["ISO_2"].isin(cfg["us_countries"])]
+    logger.info("United States: %d sewage permits with outfall coordinates, %d with a location; %d US plants",
+                o["EXTERNAL_PERMIT_NMBR"].nunique(), len(f), len(us))  # fmt: skip
+    if not len(f) or not len(us):
+        return empty
+    chord = 2 * np.sin(float(cfg["us_match_m"]) / 2 / 6_371_008.8)  # metres on the mean Earth sphere as a chord
+    dist, near = cKDTree(unit_xyz(f["plant_lon"], f["plant_lat"])).query(
+        unit_xyz(us.geometry.x, us.geometry.y), distance_upper_bound=chord
+    )
+    found = np.isfinite(dist)
+    pairs = pd.DataFrame({"plant": us.index[found], "key": f["NPDES_ID"].to_numpy()[near[found]], "d": dist[found]})
+    pairs = pairs.sort_values("d").drop_duplicates("key")  # one plant per permit: the nearest
+    pairs = pairs.merge(f[["NPDES_ID", "plant_lon", "plant_lat"]], left_on="key", right_on="NPDES_ID")
+    out = pairs.merge(o[["EXTERNAL_PERMIT_NMBR", "PERM_FEATURE_NMBR", "lon", "lat"]], left_on="key",
+                      right_on="EXTERNAL_PERMIT_NMBR")  # fmt: skip
+    out = out.assign(source="US_NPDES", outfall=out["PERM_FEATURE_NMBR"], kind=None)
+    logger.info("United States: %d plants linked to a permit, %d outfalls", out["plant"].nunique(), len(out))
+    return out[["plant", *TRUTH_COLUMNS, *REPORTED_PLANT]]
 
 
 # --------------------------------------------------------------------------- #
@@ -322,10 +426,9 @@ def run(cfg, release_cfg):
     points = gpd.read_file(path, layer=layer, engine="pyogrio",
                            columns=["WASTE_ID", "ISO_2", "uwwCode", "SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID"])  # fmt: skip
     points = points.to_crs(4326)
-    truth = pd.concat([fetch_uwwtd(cfg), load_wser(cfg)], ignore_index=True)
-    truth = truth.dropna(subset=["key", "lon", "lat"])
-    truth["key"] = truth["key"].astype(str).str.strip()
-    truth = plant_keys(points).merge(truth, on=["source", "key"])
+    keyed = pd.concat([fetch_uwwtd(cfg), load_wser(cfg)], ignore_index=True).dropna(subset=["key", "lon", "lat"])
+    keyed["key"] = keyed["key"].astype(str).str.strip()
+    truth = pd.concat([plant_keys(points).merge(keyed, on=["source", "key"]), load_us(points, cfg)], ignore_index=True)
     truth["WASTE_ID"] = points["WASTE_ID"].to_numpy()[truth["plant"].to_numpy()]
     truth["ISO_2"] = points["ISO_2"].to_numpy()[truth["plant"].to_numpy()]
     plant_xy = points.geometry.iloc[truth["plant"].to_numpy()]

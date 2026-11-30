@@ -503,6 +503,17 @@ class DischargeValidation(Section):
     wser_lat_pattern: str
     wser_lon_pattern: str
     wser_encoding: str
+    echo_outfalls_url: str
+    echo_npdes_url: str
+    echo_encoding: str
+    echo_sic: str
+    echo_naics: str
+    echo_permit_types: list[str] = Field(min_length=1)
+    echo_inactive_status: list[str]
+    echo_outfall_type: str
+    echo_feature_pattern: str
+    us_countries: list[Iso2] = Field(min_length=1)
+    us_match_m: PositiveFloat
     hydrowaste_encoding: str
     at_plant_m: NonNegativeFloat
     snap_m: PositiveFloat
@@ -1045,7 +1056,6 @@ OneTimeStage = Literal[
     "work_list",
     "plants_v3",
     "discharge_release",
-    "discharge_validation",
 ]
 
 

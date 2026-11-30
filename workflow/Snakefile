@@ -28,9 +28,9 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
     snakemake hydrosheds discharge_release --config run_once=discharge_release
                                 those discharge columns added to the existing release file, in place (no
                                 rerun); the HydroSHEDS rasters are downloaded first (once)
-    snakemake discharge_validation --config run_once=discharge_validation
-                                the discharge locations against real outfalls (UWWTD discharge points,
-                                Canada WSER): data/release/discharge_validation/summary.csv
+    snakemake discharge_validation  the release's discharge locations against real outfalls (UWWTD discharge
+                                points, Canada WSER, US ICIS-NPDES), again whenever the release changes:
+                                data/release/discharge_validation/summary.csv
     snakemake national_data     downloads the validation references and national plant registers (on
                                 the login node) and describes them, with every register plant's distance
                                 to ours (data/validation_data/national_data/register_plants.gpkg, results.zip)
@@ -41,7 +41,7 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
     snakemake plants_v3 --config run_once=plants_v3
                                 the plant list v3 (data/all_annotated_v3.gpkg): v2 with the work list and
                                 the results of the new images; then set correct_locations_w_OSM.version to '3'
-    snakemake all               analysis + figures + sweep
+    snakemake all               analysis + figures + sweep + the release with its discharge validation
     snakemake fig1              Figure 1 from its prepared inputs (see workflow/rules/fig1.smk)
     snakemake annotations --config run_once=annotations    grids, OSM context, annotated images, merged labels
     snakemake annotation_context --config run_once=annotation_context
@@ -66,7 +66,7 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
                                 (data/figures/calibration; paper/methods_calibration.tex)
 
 One-time stages (combine_locations, osm_planet, the four annotation rules, download_pop, national_plants,
-make_work_list, make_plants_v3, discharge_release, discharge_validation) are left out
+make_work_list, make_plants_v3, discharge_release) are left out
 of every run: their outputs are taken as they are. Name them to include them in one run,
 e.g. `snakemake analysis --config run_once=download_pop` (or list them in workflow.run_once).
 Targets go before --config: it takes every word that follows it.
@@ -126,12 +126,12 @@ TARGETS = {
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
-    "discharge_validation": "discharge locations against real outfalls: `... discharge_validation --config run_once=discharge_validation`",
+    "discharge_validation": "the release's discharge locations against real outfalls (UWWTD, Canada, US)",
     "fill_missing_population": "population for the rows of the existing population layers that have none (no raster before), in place",
     "national_data": "reference data downloaded (login node), national registers described",
     "work_list": "national plants + plants that need a new image: `snakemake work_list --config run_once=work_list`",
     "plants_v3": "plant list v3 from v2, the work list and the new images: `... plants_v3 --config run_once=plants_v3`",
-    "all": "analysis + figures + sweep",
+    "all": "analysis + figures + sweep + the release with its discharge validation",
     "fig1": "Figure 1 from its prepared inputs",
     "fig1_non_served_release": "non-served urban areas of release_export's variant, as the points Figure 1 c reads (CSV to send back)",
     "create_rasters_check": "create_rasters on a few countries (create_rasters.check_countries) of release_export's variant: timings, totals",
@@ -422,17 +422,16 @@ if "discharge_release" in ONCE:
 
 
 DV = wf.config("discharge_validation")["paths"]
-if "discharge_validation" in ONCE:
-    rule discharge_validation:
-        """The discharge locations against real outfalls: our radii, HydroWASTE, the nearest reach
-        (`--config run_once=discharge_validation`). Downloads the UWWTD discharge points once."""
-        input: wf.stamp("hydrosheds"), DIS["rivers"]
-        output: f"{DV['output_dir']}/summary.csv", f"{DV['output_dir']}/plants.csv"
-        params: module="data_merge.discharge_validation", cli=[]
-        log: wf.log("discharge_validation")
-        threads: threads("discharge_validation")
-        resources: **res("discharge_validation")
-        shell: STAGE
+rule discharge_validation:
+    """The release's discharge locations against real outfalls (UWWTD, Canada WSER, US ICIS-NPDES): our radii,
+    HydroWASTE, the nearest reach. Runs again whenever the release file changes; downloads the outfalls once."""
+    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"]
+    output: f"{DV['output_dir']}/summary.csv", f"{DV['output_dir']}/plants.csv"
+    params: module="data_merge.discharge_validation", cli=[]
+    log: wf.log("discharge_validation")
+    threads: threads("discharge_validation")
+    resources: **res("discharge_validation")
+    shell: STAGE
 
 
 # Population for the rows of the existing population layers that have none (their country had no raster:
@@ -809,7 +808,7 @@ rule figures:
 
 
 rule all:
-    input: rules.analysis.input, rules.figures.input, rules.sweep.input
+    input: rules.analysis.input, rules.figures.input, rules.sweep.input, rules.discharge_validation.output
 
 
 # --------------------------------------------------------------------------- #

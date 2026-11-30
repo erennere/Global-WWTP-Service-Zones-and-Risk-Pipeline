@@ -1082,9 +1082,10 @@ discharge:
     rivers: '{data_dir}/hydrorivers.gpkg'
     report: '{data_dir}/release/discharge_report.csv'
 
-# The discharge locations against real, reported outfalls (wwtp/data_merge/discharge_validation.py, one-time
-# stage discharge_validation; Eren, 30 Nov 2026): our method at several larger-river radii, HydroWASTE's
-# outfall and the nearest reach, measured against the UWWTD discharge points (EU/EEA, UK) and Canada's WSER.
+# The discharge locations against real, reported outfalls (wwtp/data_merge/discharge_validation.py, rule
+# discharge_validation, run again whenever the release file changes; Eren, 30 Nov 2026): our method at several
+# larger-river radii, HydroWASTE's outfall and the nearest reach, measured against the UWWTD discharge points
+# (EU/EEA, UK), Canada's WSER and the US EPA ICIS-NPDES outfalls.
 discharge_validation:
   # UWWTD discharge points (EEA ArcGIS services, CC BY 4.0), newest first (2022: EU27, IS, NO, CH; 2020 adds the UK)
   uwwtd_services:
@@ -1102,6 +1103,21 @@ discharge_validation:
   wser_lat_pattern: '(?i)(rejet|discharge|effluent).*lat'
   wser_lon_pattern: '(?i)(rejet|discharge|effluent).*lon'
   wser_encoding: 'cp1252'
+  # United States: EPA ECHO ICIS-NPDES (weekly), outfall coordinates per permit and the permit holders' locations
+  echo_outfalls_url: 'https://echo.epa.gov/files/echodownloads/npdes_outfalls_layer.zip'
+  echo_npdes_url: 'https://echo.epa.gov/files/echodownloads/npdes_downloads.zip'
+  echo_encoding: 'latin-1'
+  # sewage treatment permits: SIC 4952 (sewerage systems) or NAICS 221320 (sewage treatment facilities),
+  # individual permits, not inactive, their external outfalls with the outfall's own coordinates
+  echo_sic: '4952'
+  echo_naics: '221320'
+  echo_permit_types: ['NPD']
+  echo_inactive_status: ['NON', 'PND', 'RET', 'TRM']
+  echo_outfall_type: 'External Outfall'
+  echo_feature_pattern: '(?i)feature|outfall'
+  # our plants in these countries (ISO_2) and the permit holder's location within this distance: the same plant
+  us_countries: ['US', 'PR', 'VI', 'GU', 'AS', 'MP']
+  us_match_m: 1000
   hydrowaste_encoding: 'latin-1'
   # A reported outfall within this distance of our plant or of the plant's reported location is the plant's own
   # location, not an outfall
@@ -1118,6 +1134,7 @@ discharge_validation:
     data_dir: null
     uwwtd_points: '{data_dir}/validation_data/uwwtd_discharge_points/discharge_points.csv'
     wser: '{data_dir}/validation_data/can_eccc_wser/Resaeu-Wser-identification.csv'
+    echo_dir: '{data_dir}/validation_data/us_echo'
     hydrowaste: '{data_dir}/figures/fig1/match/data/HydroWASTE_v10.csv'
     output_dir: '{data_dir}/release/discharge_validation'
 
@@ -2148,8 +2165,8 @@ workflow:
   # 'annotations'; without the images: 'annotation_context' = osm_planet + annotation_grids +
   # wastewater_join; the text overlay: 'annotation_overlay' = download_bing_annotate)
   # download_pop, and the plant list v3 ('work_list' = national_plants + make_work_list;
-  # 'plants_v3' = make_plants_v3), 'discharge_release' (the discharge columns added to the existing
-  # release file) and 'discharge_validation' (them against real outfalls). A run takes their outputs as they are and
+  # 'plants_v3' = make_plants_v3), and 'discharge_release' (the discharge columns added to the existing
+  # release file). A run takes their outputs as they are and
   # never schedules them, unless they are listed here or named for one run:
   #   snakemake analysis --config run_once=annotations,download_pop   (targets before --config)
   # Their outputs must then exist (all_annotated_v2.gpkg, the download_pop stamp).

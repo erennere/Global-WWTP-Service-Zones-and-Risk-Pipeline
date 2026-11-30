@@ -25,6 +25,7 @@ def work(tmp_path, monkeypatch):
         wf.config("create_voronoi")["paths"]["annotated_all_filepath"],
         wf.stamp("download_pop"),
         wf.config("sweep_validation")["paths"]["eu_ref_filepath"],  # pipeline input of the sweep validation
+        wf.config("discharge")["paths"]["rivers"],  # pipeline input of the discharge columns and their validation
     ):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, "a").close()
