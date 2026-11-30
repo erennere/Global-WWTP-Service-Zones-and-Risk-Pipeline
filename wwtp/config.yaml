@@ -1082,6 +1082,45 @@ discharge:
     rivers: '{data_dir}/hydrorivers.gpkg'
     report: '{data_dir}/release/discharge_report.csv'
 
+# The discharge locations against real, reported outfalls (wwtp/data_merge/discharge_validation.py, one-time
+# stage discharge_validation; Eren, 30 Nov 2026): our method at several larger-river radii, HydroWASTE's
+# outfall and the nearest reach, measured against the UWWTD discharge points (EU/EEA, UK) and Canada's WSER.
+discharge_validation:
+  # UWWTD discharge points (EEA ArcGIS services, CC BY 4.0), newest first (2022: EU27, IS, NO, CH; 2020 adds the UK)
+  uwwtd_services:
+    - 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/DischargePoints_2022/MapServer/0'
+    - 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/DischargePoints_2020/MapServer/0'
+  # The plants' reported locations (same calls), to tell outfalls reported at the plant itself
+  uwwtd_plant_services:
+    - 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/TreatmentPlants_2022/MapServer/0'
+    - 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/TreatmentPlants_2020/MapServer/0'
+  page_size: 2000
+  request_timeout_seconds: 120
+  # Canada WSER identification file (national_data download): facility ID and the discharge-point coordinates,
+  # found by these patterns in the column names (the columns are logged when they are not found)
+  wser_id_column: "Identification de l'installation/ Facility Identification"
+  wser_lat_pattern: '(?i)(rejet|discharge|effluent).*lat'
+  wser_lon_pattern: '(?i)(rejet|discharge|effluent).*lon'
+  wser_encoding: 'cp1252'
+  hydrowaste_encoding: 'latin-1'
+  # A reported outfall within this distance of our plant or of the plant's reported location is the plant's own
+  # location, not an outfall
+  at_plant_m: 100
+  # A real outfall into freshwater or an estuary lies on the HydroRIVERS reach nearest to it within this distance
+  snap_m: 1000
+  # Baseline candidate: the HydroRIVERS reach nearest to the plant, within this distance
+  nearest_reach_max_m: 10000
+  # Our method is tested at these larger-river radii (km; 0 = the first river; at most discharge.max_path_km)
+  radii_km: [0, 1, 2, 5, 10, 20]
+  # flow_within_x<factor>: the candidate reach's mean discharge within this factor of the real one
+  flow_factor: 2
+  paths:
+    data_dir: null
+    uwwtd_points: '{data_dir}/validation_data/uwwtd_discharge_points/discharge_points.csv'
+    wser: '{data_dir}/validation_data/can_eccc_wser/Resaeu-Wser-identification.csv'
+    hydrowaste: '{data_dir}/figures/fig1/match/data/HydroWASTE_v10.csv'
+    output_dir: '{data_dir}/release/discharge_validation'
+
 create_rasters:
   level: null
   version: null
@@ -2109,8 +2148,8 @@ workflow:
   # 'annotations'; without the images: 'annotation_context' = osm_planet + annotation_grids +
   # wastewater_join; the text overlay: 'annotation_overlay' = download_bing_annotate)
   # download_pop, and the plant list v3 ('work_list' = national_plants + make_work_list;
-  # 'plants_v3' = make_plants_v3), and 'discharge_release' (the discharge columns added to the existing
-  # release file). A run takes their outputs as they are and
+  # 'plants_v3' = make_plants_v3), 'discharge_release' (the discharge columns added to the existing
+  # release file) and 'discharge_validation' (them against real outfalls). A run takes their outputs as they are and
   # never schedules them, unless they are listed here or named for one run:
   #   snakemake analysis --config run_once=annotations,download_pop   (targets before --config)
   # Their outputs must then exist (all_annotated_v2.gpkg, the download_pop stamp).
@@ -2136,6 +2175,7 @@ workflow:
     release_export: {threads: 16, mem_mb: 65536, runtime: 240}  # with the discharge columns
     hydrosheds: {threads: 4, mem_mb: 16384, runtime: 1440}
     discharge_release: {threads: 16, mem_mb: 65536, runtime: 240}
+    discharge_validation: {threads: 16, mem_mb: 65536, runtime: 480}
     create_rasters: {threads: 16, mem_mb: 196608, runtime: 2880}
     find_unserved_pop: {threads: 8, mem_mb: 131072, runtime: 2880}  # whole islands as WKT (India alone: 0.56 GB)
     assign_rivers_to_basin: {threads: 16, mem_mb: 65536, runtime: 2880}

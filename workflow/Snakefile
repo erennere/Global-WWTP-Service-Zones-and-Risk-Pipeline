@@ -28,6 +28,9 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
     snakemake hydrosheds discharge_release --config run_once=discharge_release
                                 those discharge columns added to the existing release file, in place (no
                                 rerun); the HydroSHEDS rasters are downloaded first (once)
+    snakemake discharge_validation --config run_once=discharge_validation
+                                the discharge locations against real outfalls (UWWTD discharge points,
+                                Canada WSER): data/release/discharge_validation/summary.csv
     snakemake national_data     downloads the validation references and national plant registers (on
                                 the login node) and describes them, with every register plant's distance
                                 to ours (data/validation_data/national_data/register_plants.gpkg, results.zip)
@@ -63,7 +66,7 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
                                 (data/figures/calibration; paper/methods_calibration.tex)
 
 One-time stages (combine_locations, osm_planet, the four annotation rules, download_pop, national_plants,
-make_work_list, make_plants_v3, discharge_release) are left out
+make_work_list, make_plants_v3, discharge_release, discharge_validation) are left out
 of every run: their outputs are taken as they are. Name them to include them in one run,
 e.g. `snakemake analysis --config run_once=download_pop` (or list them in workflow.run_once).
 Targets go before --config: it takes every word that follows it.
@@ -123,6 +126,7 @@ TARGETS = {
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
+    "discharge_validation": "discharge locations against real outfalls: `... discharge_validation --config run_once=discharge_validation`",
     "fill_missing_population": "population for the rows of the existing population layers that have none (no raster before), in place",
     "national_data": "reference data downloaded (login node), national registers described",
     "work_list": "national plants + plants that need a new image: `snakemake work_list --config run_once=work_list`",
@@ -414,6 +418,20 @@ if "discharge_release" in ONCE:
         log: wf.log("discharge_release")
         threads: threads("discharge_release")
         resources: **res("discharge_release")
+        shell: STAGE
+
+
+DV = wf.config("discharge_validation")["paths"]
+if "discharge_validation" in ONCE:
+    rule discharge_validation:
+        """The discharge locations against real outfalls: our radii, HydroWASTE, the nearest reach
+        (`--config run_once=discharge_validation`). Downloads the UWWTD discharge points once."""
+        input: wf.stamp("hydrosheds"), DIS["rivers"]
+        output: f"{DV['output_dir']}/summary.csv", f"{DV['output_dir']}/plants.csv"
+        params: module="data_merge.discharge_validation", cli=[]
+        log: wf.log("discharge_validation")
+        threads: threads("discharge_validation")
+        resources: **res("discharge_validation")
         shell: STAGE
 
 

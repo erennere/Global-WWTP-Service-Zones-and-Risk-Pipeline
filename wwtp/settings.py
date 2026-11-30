@@ -492,6 +492,26 @@ class Discharge(Section):
         return self
 
 
+class DischargeValidation(Section):
+    """The discharge locations against real outfalls (wwtp/data_merge/discharge_validation.py)."""
+
+    uwwtd_services: list[str] = Field(min_length=1)
+    uwwtd_plant_services: list[str] = Field(min_length=1)
+    page_size: PositiveInt
+    request_timeout_seconds: PositiveInt
+    wser_id_column: str
+    wser_lat_pattern: str
+    wser_lon_pattern: str
+    wser_encoding: str
+    hydrowaste_encoding: str
+    at_plant_m: NonNegativeFloat
+    snap_m: PositiveFloat
+    nearest_reach_max_m: PositiveFloat
+    radii_km: list[NonNegativeFloat] = Field(min_length=1)
+    flow_factor: Annotated[float, Field(gt=1)]
+    paths: Paths
+
+
 class RasterAnnotations(Strict):
     max_workers: PositiveInt
     random_seed: int
@@ -1025,6 +1045,7 @@ OneTimeStage = Literal[
     "work_list",
     "plants_v3",
     "discharge_release",
+    "discharge_validation",
 ]
 
 
@@ -1143,6 +1164,7 @@ SECTIONS: dict[str, type[Section]] = {
     "add_pop": AddPop,
     "release_export": ReleaseExport,
     "discharge": Discharge,
+    "discharge_validation": DischargeValidation,
     "create_rasters": CreateRasters,
     "find_unserved_pop": FindUnservedPop,
     "find_diff_pop": FindDiffPop,
