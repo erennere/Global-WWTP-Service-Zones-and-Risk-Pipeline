@@ -43,6 +43,7 @@ import re
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyogrio
 from shapely import from_wkt, to_wkt
 
 from .data_merge.discharge import OUTPUT_COLUMNS as DISCHARGE_COLUMNS
@@ -184,14 +185,18 @@ def main():
     source = create_pop_output_paths(cfg)["voronoi"][str(cfg["approach"])]
     target = cfg["paths"]["release_filepath"]
     logger.info("%s -> %s", source, target)
+    # the discharge columns first, with only the plant points loaded: the worker processes start as copies
+    wkt = pyogrio.read_dataframe(source, columns=["WKT_WWTP"], read_geometry=False)["WKT_WWTP"].astype(object)
+    wkt = wkt.where(wkt.notna() & ~wkt.isin(cfg["missing_text"]), None)
+    plants = gpd.GeoSeries(from_wkt(wkt.to_numpy()), crs=pyogrio.read_info(source)["crs"])
+    discharge = assign_discharge(plants, load_config(script_name="discharge"))
     gdf = gpd.read_file(source, engine="pyogrio")
+    if len(gdf) != len(discharge):
+        raise ValueError(f"{source} changed while it was read")
+    discharge.index = gdf.index
     sizes = (
         plant_sizes(gdf, load_config(script_name="create_voronoi", **overrides)) if cfg["weights_from_size"] else None
     )
-    wkt = gdf["WKT_WWTP"].astype(object)
-    wkt = wkt.where(wkt.notna() & ~wkt.isin(cfg["missing_text"]), None)
-    plants = gpd.GeoSeries(from_wkt(wkt.to_numpy()), index=gdf.index, crs=gdf.crs)
-    discharge = assign_discharge(plants, load_config(script_name="discharge"))
     areas, points = build(gdf, cfg, sizes, discharge)
     write(areas, points, cfg, target)
     counts = areas.groupby(areas["SOURCE_DS"].fillna("none"))["SOURCE_ID"].agg(["size", "count"])

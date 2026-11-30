@@ -477,6 +477,7 @@ class Discharge(Section):
     larger_river_radius_km: NonNegativeFloat
     main_option: Literal["first_river", "larger_river"]
     block_deg: PositiveFloat
+    gdal_cache_mb: PositiveInt
     min_share_ok: Fraction
     report_max_hops: PositiveInt
     paths: Paths

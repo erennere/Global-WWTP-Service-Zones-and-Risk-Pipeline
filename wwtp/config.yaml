@@ -1068,6 +1068,9 @@ discharge:
   main_option: 'larger_river'
   # Plants are traced in blocks of this many degrees (one raster window each)
   block_deg: 1
+  # GDAL raster block cache per worker process, MB (GDAL's default, a share of the node's memory in each of the
+  # job's workers, broke the pool of the first cluster run, 30 Nov 2026)
+  gdal_cache_mb: 256
   # The release step stops before writing when fewer plants than this share reached a river that passed the
   # check (or the 15 arc-second grid's first river), the sea or a sink
   min_share_ok: 0.8

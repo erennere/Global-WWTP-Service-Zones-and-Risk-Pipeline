@@ -538,6 +538,8 @@ def assign(points, cfg):
     processes (one per CPU of the job). Points without a location get empty columns (DIS_CHECK no_data).
     """
     global _REACHES, _GRIDS
+    # GDAL's raster block cache, per process (default: a share of the node's memory in every worker)
+    os.environ["GDAL_CACHEMAX"] = str(int(cfg["gdal_cache_mb"]))
     points = points.to_crs(4326)
     _GRIDS, _REACHES = lattices(cfg), reach_table(cfg)
     valid = (points.notna() & ~points.is_empty).to_numpy()
@@ -576,13 +578,19 @@ def typed(df):
 # --------------------------------------------------------------------------- #
 # Report                                                                      #
 # --------------------------------------------------------------------------- #
+def reach_ids(values):
+    """Reach IDs as floats (NaN where none), from numbers or text ('20863803.0', '<NA>': HydroWASTE's in the release)."""
+    return pd.to_numeric(pd.Series(np.asarray(values, dtype=object)).astype(str), errors="coerce").to_numpy(float)
+
+
 def relation(ours, theirs, table, max_hops):
     """How our reach lies to HydroWASTE's: same, downstream (ours below theirs), upstream, other, or none."""
+    ours, theirs = reach_ids(ours), reach_ids(theirs)
     out = np.full(len(ours), "no HydroWASTE reach", dtype=object)
-    have = ~pd.isna(theirs)
-    out[have & pd.isna(ours)] = "ours none"
-    both = np.flatnonzero(have & ~pd.isna(ours))
-    a, b = np.asarray(ours, dtype=object)[both].astype("int64"), np.asarray(theirs, dtype=object)[both].astype("int64")
+    have = ~np.isnan(theirs)
+    out[have & np.isnan(ours)] = "ours none"
+    both = np.flatnonzero(have & ~np.isnan(ours))
+    a, b = ours[both].astype("int64"), theirs[both].astype("int64")
     rel = np.where(a == b, "same reach", "other river").astype(object)
 
     def below(start, target):  # target reached from start going downstream
@@ -625,18 +633,16 @@ def report(df, iso2, hw_reach, cfg):
 def patch_release(cfg, release_cfg, dry_run):
     """The columns added to both layers of the release file; HydroWASTE's moved to the HW_ names."""
     path, layers = release_cfg["paths"]["release_filepath"], release_cfg["layers"]
-    areas = gpd.read_file(path, layer=layers["areas"], engine="pyogrio")
-    points = gpd.read_file(path, layer=layers["points"], engine="pyogrio")
-    if not areas["WASTE_ID"].reset_index(drop=True).equals(points["WASTE_ID"].reset_index(drop=True)):
-        raise ValueError(f"{path}: the two layers do not hold the same plants in the same order")
     hw = {old: new for old, new in release_cfg["renames"].items() if old in OUTPUT_COLUMNS}
-    already = [new for new in hw.values() if new in points.columns]
+    fields = list(pyogrio.read_info(path, layer=layers["points"])["fields"])
+    already = [new for new in hw.values() if new in fields]
     if already and len(already) != len(hw):
         raise ValueError(f"{path}: only some of {list(hw.values())} are there")
-    if not already:  # first run: HydroWASTE's values keep their HW_ names
-        areas, points = areas.rename(columns=hw), points.rename(columns=hw)
-    found = assign(points.geometry, cfg)
-    table = report(found, points["ISO_2"], points[hw["HYRIV_ID"]], cfg)
+    hw_reach = hw["HYRIV_ID"] if already else "HYRIV_ID"  # first run: HydroWASTE's reach is still HYRIV_ID
+    # only the points and three columns while tracing: the worker processes start as copies of this one
+    plants = gpd.read_file(path, layer=layers["points"], columns=["WASTE_ID", "ISO_2", hw_reach], engine="pyogrio")
+    found = assign(plants.geometry, cfg)
+    table = report(found, plants["ISO_2"], plants[hw_reach], cfg)
     with pd.option_context("display.width", 200, "display.max_rows", 400):
         print(table.to_string(index=False))
     ok = found["DIS_CHECK"].isin([PASSED, NOT_NEEDED, NO_RIVER]).mean()
@@ -645,6 +651,15 @@ def patch_release(cfg, release_cfg, dry_run):
                          f"(min_share_ok {cfg['min_share_ok']}): nothing written")  # fmt: skip
     if dry_run:
         return
+    order = plants["WASTE_ID"].reset_index(drop=True)
+    del plants
+    areas = gpd.read_file(path, layer=layers["areas"], engine="pyogrio")
+    points = gpd.read_file(path, layer=layers["points"], engine="pyogrio")
+    for layer in (areas, points):
+        if not layer["WASTE_ID"].reset_index(drop=True).equals(order):
+            raise ValueError(f"{path}: the two layers do not hold the same plants in the same order")
+    if not already:  # first run: HydroWASTE's values keep their HW_ names
+        areas, points = areas.rename(columns=hw), points.rename(columns=hw)
     for c in OUTPUT_COLUMNS:
         areas[c], points[c] = found[c].set_axis(areas.index), found[c].set_axis(points.index)
     columns = list(release_cfg["columns"])

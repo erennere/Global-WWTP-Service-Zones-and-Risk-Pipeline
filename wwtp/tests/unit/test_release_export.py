@@ -127,3 +127,34 @@ def test_our_reach_is_hyriv_id_and_hydrowastes_keeps_the_hw_name():
     assert by.loc["POINT (5 0)", "HYRIV_ID"] == 20_005 and by.loc["POINT (5 0)", "HW_HYRIV_ID"] == 10_005
     assert by.loc["POINT (8 0)", "HYRIV_ID"] == 20_008
     assert str(by["HYRIV_ID"].dtype) == "Int64" and (by["DIS_CHECK"] == dis.PASSED).all()
+
+
+def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeypatch):
+    cfg = load_config("release_export")
+    layer = _layer(cfg)
+    source, target = tmp_path / "pop.gpkg", tmp_path / "release.gpkg"
+    layer.to_file(source, driver="GPKG")
+    seen = {}
+
+    def fake_assign(points, dcfg):
+        seen["points"] = points
+        return _discharge(layer).reset_index(drop=True)
+
+    monkeypatch.setattr(rx, "assign_discharge", fake_assign)
+    monkeypatch.setattr(rx, "create_pop_output_paths", lambda c: {"voronoi": {str(c["approach"]): str(source)}})
+    monkeypatch.setattr(rx, "plant_sizes", lambda gdf, vcfg: np.ones(len(gdf)))
+    monkeypatch.setattr(rx, "parse_args", lambda: None)
+    monkeypatch.setattr(rx, "parse_config_overrides", lambda args: {})
+    real_load = rx.load_config
+
+    def load(script_name, **kw):
+        c = real_load(script_name, **kw)
+        if script_name == "release_export":
+            c["paths"] = {**c["paths"], "release_filepath": str(target)}
+        return c
+
+    monkeypatch.setattr(rx, "load_config", load)
+    rx.main()
+    assert seen["points"].x.tolist() == list(range(len(layer)))  # the plants (WKT_WWTP), not the service areas
+    points = gpd.read_file(target, layer=cfg["layers"]["points"])
+    assert sorted(points["HYRIV_ID"].tolist()) == [20_000 + x for x in range(len(layer))]

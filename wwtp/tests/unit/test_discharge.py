@@ -6,6 +6,8 @@ west of it flows east, everything east of it west. Tributary T (reach 5) runs so
 row 27 into M. M continues as reach 3 south of the world.
 """
 
+import os
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -112,6 +114,7 @@ def run(cfg, *cells_or_points):
 def test_a_creek_reaches_the_tributary_and_the_larger_river_within_the_radius(tmp_path):
     cfg = write_world(tmp_path, *base_world())
     row = run(cfg, (10, 2)).iloc[0]
+    assert os.environ["GDAL_CACHEMAX"] == str(cfg["gdal_cache_mb"])  # a small raster cache in every worker
     assert (row["DIS_TYPE"], row["DIS_CHECK"]) == (dis.RIVER, dis.PASSED)
     assert row["FIRST_HYRIV_ID"] == 5 and row["FIRST_RIVER_DIS"] == 0.5
     assert (row["FIRST_LON"], row["FIRST_LAT"]) == pytest.approx((lon3(17), lat3(10)))
@@ -217,7 +220,7 @@ def test_compared_with_hydrowaste_along_the_network(tmp_path):
     cfg = write_world(tmp_path, *base_world())
     dis._REACHES = dis.reach_table(cfg)
     ours = np.array([5, 3, 2, 5, pd.NA, 2], dtype=object)
-    theirs = np.array([5, 2, 3, 9, 2, pd.NA], dtype=object)
+    theirs = np.array(["5.0", 2, "3", 9.0, 2, "<NA>"], dtype=object)  # text, as HydroWASTE's IDs in the release
     assert dis.relation(ours, theirs, dis._REACHES, 10).tolist() == [
         "same reach", "ours downstream", "ours upstream", "other river", "ours none", "no HydroWASTE reach",
     ]  # fmt: skip
@@ -233,7 +236,7 @@ def test_the_release_file_gets_the_columns_in_place_once(tmp_path):
     old = old[: old.index("epsg")] + ["HYRIV_ID", "RIVER_DIS"] + old[old.index("epsg") :]  # the first release's
     plants = [Point(lon3(2), lat3(10)), Point(lon3(44), lat3(40))]
     data = {c: [None, None] for c in old}
-    data.update({"WASTE_ID": [0, 1], "ISO_2": ["DE", "DE"], "HYRIV_ID": [111, 222], "RIVER_DIS": [1.5, 2.5],
+    data.update({"WASTE_ID": [0, 1], "ISO_2": ["DE", "DE"], "HYRIV_ID": ["5.0", "<NA>"], "RIVER_DIS": [1.5, 2.5],
                  "WKT_WWTP": [p.wkt for p in plants]})  # fmt: skip
     areas = gpd.GeoDataFrame(data, geometry=[p.buffer(0.001) for p in plants], crs=4326)
     points = gpd.GeoDataFrame(areas.drop(columns=["WKT_WWTP", "geometry"]), geometry=plants, crs=4326)
@@ -249,11 +252,13 @@ def test_the_release_file_gets_the_columns_in_place_once(tmp_path):
         p = gpd.read_file(path, layer=rx["layers"]["points"])
         assert list(a.columns) == [*rx["columns"], "geometry"]
         assert list(p.columns) == [c for c in rx["columns"] if c != "WKT_WWTP"] + ["WKT_SERVICE_AREA", "geometry"]
-        assert p["HW_HYRIV_ID"].tolist() == [111, 222] and p["HW_RIVER_DIS"].tolist() == [1.5, 2.5]
+        assert p["HW_HYRIV_ID"].tolist() == ["5.0", "<NA>"] and p["HW_RIVER_DIS"].tolist() == [1.5, 2.5]  # as they were
         assert p["FIRST_HYRIV_ID"].tolist() == [5, 2] and a["HYRIV_ID"].tolist() == p["HYRIV_ID"].tolist()
         assert gpd.GeoSeries.from_wkb(p["FIRST_WKB"]).x.tolist() == pytest.approx(p["FIRST_LON"].tolist())
     report = pd.read_csv(cfg["paths"]["report"])
     assert set(report["table"]) == {"type and check", "country and check", "FIRST vs HydroWASTE", "LARGE vs HydroWASTE"}
+    first = report[report["table"] == "FIRST vs HydroWASTE"].set_index("vs_hydrowaste")["plants"]
+    assert first.to_dict() == {"same reach": 1, "no HydroWASTE reach": 1}  # HydroWASTE's IDs as text, as in the release
 
 
 @pytest.mark.real_atomic_output
