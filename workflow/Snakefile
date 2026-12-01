@@ -426,8 +426,10 @@ if "discharge_release" in ONCE:
 
 
 DV = wf.config("discharge_validation")["paths"]
-# The stamp names the list of sources: a changed list (a new file, a new URL) runs the download again by itself;
-# the files already there are kept. A failed file is tried again with `--forcerun discharge_truth`.
+# The stamp names the list of sources: with Snakemake's default rerun triggers a changed list (a new file, a new
+# URL) runs the download and the validation again by themselves. With `--rerun-triggers mtime` a missing input
+# whose consumer's outputs exist triggers nothing ("Nothing to be done"): name the rule, `--forcerun
+# discharge_truth` (the files already there are kept; the validation follows). Also for a failed file.
 TRUTH_STAMP = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(
     wf.config("discharge_validation")["sources"], sort_keys=True).encode()).hexdigest()[:8])
 rule discharge_truth:
