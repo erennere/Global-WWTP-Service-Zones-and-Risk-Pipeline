@@ -492,6 +492,14 @@ class Discharge(Section):
         return self
 
 
+class UwwtdCall(Strict):
+    """One UWWTD data call: its zip (a file of the sources) and the discharge-point and plant tables in it."""
+
+    file: str
+    points: str
+    plants: str
+
+
 class DischargeValidation(Section):
     """The discharge locations against real outfalls (wwtp/data_merge/discharge_validation.py)."""
 
@@ -500,7 +508,8 @@ class DischargeValidation(Section):
     request_headers: dict[str, str]
     page_size: PositiveInt
     sources: dict[str, NationalSource] = Field(min_length=1)
-    uwwtd_pairs: list[Annotated[list[str], Field(min_length=2, max_length=2)]] = Field(min_length=1)
+    uwwtd_calls: list[UwwtdCall] = Field(min_length=1)
+    uwwtd_inactive: list[str]
     uwwtd_encoding: str
     wser_id_column: str
     wser_lat_pattern: str
@@ -527,11 +536,11 @@ class DischargeValidation(Section):
     paths: Paths
 
     @model_validator(mode="after")
-    def pairs_name_downloaded_files(self):
+    def calls_name_downloaded_files(self):
         files = {name for source in self.sources.values() for name in source.files}
-        missing = sorted({name for pair in self.uwwtd_pairs for name in pair} - files)
+        missing = sorted({call.file for call in self.uwwtd_calls} - files)
         if missing:
-            raise ValueError(f"uwwtd_pairs: {missing} are not among the sources' files")
+            raise ValueError(f"uwwtd_calls: {missing} are not among the sources' files")
         return self
 
 

@@ -1096,18 +1096,14 @@ discharge_validation:
   request_headers: {User-Agent: 'Mozilla/5.0 (compatible; wwtp-validation/1.0)'}
   page_size: 1000
   sources:
-    eea_uwwtd:   # UWWTD discharge points and plants (CC BY 4.0): the public Waterbase tables and the map services
+    eea_uwwtd:   # UWWTD reported data, Article 15 tables (EEA, CC BY 4.0), from the EEA's public GitHub repository
+                 # eeadata/WISE.UWWTD.Public at commit 442f9c2 (3 Nov 2026): the EEA download hosts (sdi, discomap)
+                 # did not answer from the cluster (1 Dec 2026). Also committed in the repository (git add -f).
       required: false
       peek: false
       files:
-        DischargePoints_v10.csv: {kind: http, url: 'https://sdi.eea.europa.eu/webdav/datastore/public/eea_t_uwwtd-provisional_p_v10_r00/Provisional/CSV/DischargePoints.csv'}
-        UWWTPS_v10.csv: {kind: http, url: 'https://sdi.eea.europa.eu/webdav/datastore/public/eea_t_uwwtd-provisional_p_v10_r00/Provisional/CSV/UWWTPS.csv'}
-        DischargePoints_2022.geojson: {kind: arcgis, url: 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/DischargePoints_2022/MapServer/0'}
-        TreatmentPlants_2022.geojson: {kind: arcgis, url: 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/TreatmentPlants_2022/MapServer/0'}
-        DischargePoints_2020.geojson: {kind: arcgis, url: 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/DischargePoints_2020/MapServer/0'}
-        TreatmentPlants_2020.geojson: {kind: arcgis, url: 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/TreatmentPlants_2020/MapServer/0'}
-        DischargePoints_v08.csv: {kind: http, url: 'https://sdi.eea.europa.eu/webdav/datastore/public/eea_t_uwwtd-final_p_v08_r00/CSV/DischargePoints.csv'}
-        UWWTPS_v08.csv: {kind: http, url: 'https://sdi.eea.europa.eu/webdav/datastore/public/eea_t_uwwtd-final_p_v08_r00/CSV/UWWTPS.csv'}
+        UWWTD_ref2022_Art15_reported.zip: {kind: http, url: 'https://raw.githubusercontent.com/eeadata/WISE.UWWTD.Public/442f9c29267f3da229a714199a9cd6c43ca97808/data/ref2022/reported/art15/UWWTD_ref2022_Art15_reported.zip'}
+        UWWTD_ref2024_Art15_reported_PROVISIONAL.zip: {kind: http, url: 'https://raw.githubusercontent.com/eeadata/WISE.UWWTD.Public/442f9c29267f3da229a714199a9cd6c43ca97808/data/ref2024/reported_PROVISIONAL/art15/UWWTD_ref2024_Art15_reported_PROVISIONAL.zip'}
     can_eccc_wser:   # Wastewater Systems Effluent Regulations: facilities with their discharge points
       required: false
       peek: false
@@ -1124,28 +1120,26 @@ discharge_validation:
       files:
         npdes_outfalls_layer.zip: {kind: http, url: 'https://echo.epa.gov/files/echodownloads/npdes_outfalls_layer.zip'}
         npdes_downloads.zip: {kind: http, url: 'https://echo.epa.gov/files/echodownloads/npdes_downloads.zip'}
-  # UWWTD (discharge points, plants' reported locations) in paths.uwwtd_dir, newest data call first: a plant code
-  # takes its outfalls from the first pair that has it. The newest call comes twice (the Waterbase table on
-  # sdi.eea.europa.eu, the map service on water.discomap.eea.europa.eu), so that one host that does not answer
-  # leaves nothing out; the older calls add plants the newest lacks (the UK). Waterbase tables (.csv): columns
-  # uwwCode, dcpCode, dcpLatitude, dcpLongitude, dcpWaterBodyType (rows with dcpState 0, inactive, left out) and
-  # uwwCode, uwwLatitude, uwwLongitude (names in any case, the delimiter from the header line); map layers
-  # (.geojson): the same attributes, the geometry's coordinates.
-  uwwtd_pairs:
-    - [DischargePoints_v10.csv, UWWTPS_v10.csv]
-    - [DischargePoints_2022.geojson, TreatmentPlants_2022.geojson]
-    - [DischargePoints_2020.geojson, TreatmentPlants_2020.geojson]
-    - [DischargePoints_v08.csv, UWWTPS_v08.csv]
+  # UWWTD calls (a zip in paths.uwwtd_dir; its discharge-point and plant tables): a plant code takes its outfalls
+  # from the first call that has it. Reference year 2022 first (data call 2023, final: the codes of our EU plants,
+  # 18,311 of 18,313 found), then 2024 (provisional) for codes it lacks. Columns uwwCode, dcpCode, dcpLatitude,
+  # dcpLongitude, dcpWaterBodyType, dcpState and uwwCode, uwwLatitude, uwwLongitude (names in any case, the
+  # delimiter from the header line); a dcpState in uwwtd_inactive (2022: Yes / No; 2024: 1 / 0 / 2) is left out.
+  uwwtd_calls:
+    - {file: UWWTD_ref2022_Art15_reported.zip, points: DischargePoints.csv, plants: UWWTPS.csv}
+    - {file: UWWTD_ref2024_Art15_reported_PROVISIONAL.zip, points: DischargePoints.csv, plants: UWWTPs.csv}
+  uwwtd_inactive: ['0', 'no', 'false']
   uwwtd_encoding: 'utf-8-sig'
   # Canada WSER identification file (can_eccc_wser): one row per facility and point, its coordinates and its type
   # (columns found by these patterns; logged when they are not found). Per facility, the points of the first type
-  # pattern it has: the point of entry (where the effluent enters the water), else the final discharge point
-  # (the sampling point after treatment); overflow points never. The types found are logged.
+  # pattern it has: a point of entry or outfall, else the final discharge point (the sampling point after
+  # treatment); overflow points never. The March 2025 file has one point per facility: 2,454 final discharge
+  # points, 43 outfalls. The types found are logged.
   wser_id_column: "Identification de l'installation/ Facility Identification"
   wser_lat_pattern: '(?i)^latitude'
   wser_lon_pattern: '(?i)^longitude'
   wser_type_pattern: '(?i)type of point \(english\)'
-  wser_point_types: ['(?i)entry', '(?i)final discharge']
+  wser_point_types: ['(?i)entry|outfall', '(?i)final discharge']
   wser_encoding: 'cp1252'
   # United States (usa_epa_echo)
   echo_encoding: 'latin-1'

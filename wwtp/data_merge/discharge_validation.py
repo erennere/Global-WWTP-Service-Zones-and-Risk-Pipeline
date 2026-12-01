@@ -12,10 +12,9 @@ Settings: config.yaml, section ``discharge_validation`` (and ``discharge`` for t
 
 Real outfalls (the truth):
 
-- EU / EEA (and the UK from an older call): the UWWTD discharge points of the EEA (``uwwtd_pairs`` in
-  ``paths.uwwtd_dir``, newest call first, each call from two hosts; CC BY 4.0), linked to our plants by
-  ``uwwCode``; ``dcpWaterBodyType`` tells what they discharge into: FW freshwater, CW coastal water, ES estuary,
-  LF / LC on land.
+- EU / EEA: the UWWTD discharge points of the EEA (``uwwtd_calls``: the Article 15 tables of a data call, a zip in
+  ``paths.uwwtd_dir``; CC BY 4.0), linked to our plants by ``uwwCode``; ``dcpWaterBodyType`` tells what they
+  discharge into: FW freshwater, CW coastal water, ES estuary, LF / LC on land.
 - Canada: the WSER identification file (``paths.wser``), linked by the facility ID (our
   plants with SOURCE_DS CA_WSER); the discharge-point columns are found by ``wser_lat_pattern`` /
   ``wser_lon_pattern``. When the file or the columns are missing, its columns are logged and Canada is left out.
@@ -50,6 +49,7 @@ file: used or why not, its outfalls, the plants linked to it); prints the summar
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import logging
 import multiprocessing
@@ -115,94 +115,83 @@ def not_downloaded(cfg, path):
     return f"not downloaded: {reason}"[:400]
 
 
-def read_layer(path, cfg):
-    """A Waterbase table (.csv, as text; the delimiter is the one its header line has most of) or a map layer
-    (.geojson; ``_x`` / ``_y`` from the geometry). Column names in lower case."""
-    if path.lower().endswith(".csv"):
-        with open(path, encoding=cfg["uwwtd_encoding"], errors="replace") as fh:
-            header = fh.readline()
-        sep = max([",", ";", "\t", "|"], key=header.count)
-        df = pd.read_csv(path, sep=sep, dtype=str, encoding=cfg["uwwtd_encoding"], encoding_errors="replace")
-    else:
-        layer = pyogrio.read_dataframe(path)
-        df = pd.DataFrame(layer.drop(columns="geometry"))
-        has = layer.geometry.notna() & ~layer.geometry.is_empty
-        df["_x"], df["_y"] = np.nan, np.nan
-        df.loc[has.to_numpy(), "_x"] = layer.geometry[has].x.to_numpy()
-        df.loc[has.to_numpy(), "_y"] = layer.geometry[has].y.to_numpy()
+def read_table(zip_path, member, cfg):
+    """The CSV ``member`` of ``zip_path`` as text (the delimiter is the one its header line has most of); column
+    names in lower case. KeyError when the zip has no such member."""
+    with zipfile.ZipFile(zip_path) as zf:
+        names = {n.split("/")[-1].lower(): n for n in zf.namelist()}
+        if member.lower() not in names:
+            raise KeyError(f"{os.path.basename(zip_path)} has no {member}; it has {sorted(names)}")
+        raw = zf.read(names[member.lower()])
+    text = raw.decode(cfg["uwwtd_encoding"], errors="replace")
+    header = text.split("\n", 1)[0]
+    sep = max([",", ";", "\t", "|"], key=header.count)
+    df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False, na_values=[""])
     df.columns = [str(c).strip().lower() for c in df.columns]
     return df
 
 
-def need(df, columns, path):
+def need(df, columns, name):
     missing = [c for c in columns if c not in df.columns]
     if missing:
-        raise KeyError(f"{os.path.basename(path)} lacks {missing}; its columns: {list(df.columns)}")
+        raise KeyError(f"{name} lacks {missing}; its columns: {list(df.columns)}")
 
 
-def lonlat(df, prefix, path):
-    """Longitude and latitude: the geometry's, else the ``<prefix>longitude`` / ``<prefix>latitude`` columns;
-    NaN where missing, out of range or exactly (0, 0)."""
-    columns = [f"{prefix}longitude", f"{prefix}latitude"]
-    if "_x" not in df.columns:
-        need(df, columns, path)
-    lon, lat = (pd.to_numeric(df[c], errors="coerce") if c in df.columns else pd.Series(np.nan, index=df.index)
-                for c in columns)  # fmt: skip
-    if "_x" in df.columns:
-        lon, lat = df["_x"].where(df["_x"].notna(), lon), df["_y"].where(df["_y"].notna(), lat)
-    lon, lat = lon.astype(float), lat.astype(float)
+def lonlat(df, prefix, name):
+    """``<prefix>longitude`` / ``<prefix>latitude``; NaN where missing, out of range or exactly (0, 0)."""
+    need(df, [f"{prefix}longitude", f"{prefix}latitude"], name)
+    lon = pd.to_numeric(df[f"{prefix}longitude"], errors="coerce").astype(float)
+    lat = pd.to_numeric(df[f"{prefix}latitude"], errors="coerce").astype(float)
     bad = (lon.abs() > 180) | (lat.abs() > 90) | ((lon == 0) & (lat == 0))
     return lon.mask(bad), lat.mask(bad)
 
 
 def codes(series):
-    return series.astype(str).str.strip().replace({"nan": "", "None": ""})
+    return series.fillna("").astype(str).str.strip()
 
 
-def uwwtd_pair(points_path, plants_path, cfg):
+def uwwtd_call(zip_path, call, cfg):
     """One UWWTD call: its active discharge points (TRUTH_COLUMNS) with the plant's reported location
-    (REPORTED_PLANT; NaN when ``plants_path`` is not there)."""
-    p = read_layer(points_path, cfg)
-    need(p, ["uwwcode", "dcpcode", "dcpwaterbodytype"], points_path)
-    lon, lat = lonlat(p, "dcp", points_path)
+    (REPORTED_PLANT), and the number of inactive points left out."""
+    p = read_table(zip_path, call["points"], cfg)
+    need(p, ["uwwcode", "dcpcode", "dcpwaterbodytype", "dcpstate"], call["points"])
+    lon, lat = lonlat(p, "dcp", call["points"])
     out = pd.DataFrame({"source": "UWWTD", "key": codes(p["uwwcode"]), "outfall": codes(p["dcpcode"]), "lon": lon,
                         "lat": lat, "kind": codes(p["dcpwaterbodytype"]).str.upper()})  # fmt: skip
-    if "dcpstate" in p.columns:  # 0: inactive
-        out = out[pd.to_numeric(p["dcpstate"], errors="coerce").ne(0).to_numpy()]
+    inactive = codes(p["dcpstate"]).str.lower().isin([v.lower() for v in cfg["uwwtd_inactive"]])
+    out = out[~inactive.to_numpy()]
     out = out[out["key"].ne("")].dropna(subset=["lon", "lat"])
-    out[REPORTED_PLANT] = np.nan
-    if os.path.exists(plants_path):
-        q = read_layer(plants_path, cfg)
-        need(q, ["uwwcode"], plants_path)
-        qlon, qlat = lonlat(q, "uww", plants_path)
-        located = pd.DataFrame({"key": codes(q["uwwcode"]), "plant_lon": qlon, "plant_lat": qlat})
-        located = located.dropna(subset=REPORTED_PLANT).drop_duplicates("key").set_index("key")
-        out = out.drop(columns=REPORTED_PLANT).join(located, on="key")
-    return out[[*TRUTH_COLUMNS, *REPORTED_PLANT]].reset_index(drop=True)
+    q = read_table(zip_path, call["plants"], cfg)
+    need(q, ["uwwcode"], call["plants"])
+    qlon, qlat = lonlat(q, "uww", call["plants"])
+    located = pd.DataFrame({"key": codes(q["uwwcode"]), "plant_lon": qlon, "plant_lat": qlat})
+    located = located.dropna(subset=REPORTED_PLANT).drop_duplicates("key").set_index("key")
+    out = out.join(located, on="key")
+    return out[[*TRUTH_COLUMNS, *REPORTED_PLANT]].reset_index(drop=True), int(inactive.sum())
 
 
 def load_uwwtd(cfg):
-    """The UWWTD outfalls of the pairs of ``uwwtd_pairs`` that are there, newest first (a plant code is taken from
-    the first pair that has it), and a line per pair for sources.csv."""
-    folder, parts, taken, lines = cfg["paths"]["uwwtd_dir"], [], set(), []
-    for points_name, plants_name in cfg["uwwtd_pairs"]:
-        points_path, plants_path = os.path.join(folder, points_name), os.path.join(folder, plants_name)
-        line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "UWWTD", "input": points_name}
-        if not os.path.exists(points_path):
-            line["status"] = not_downloaded(cfg, points_path)
+    """The UWWTD outfalls of the calls of ``uwwtd_calls`` that are there, in order (a plant code is taken from the
+    first call that has it), and a line per call for sources.csv."""
+    parts, taken, lines = [], set(), []
+    for call in cfg["uwwtd_calls"]:
+        path = os.path.join(cfg["paths"]["uwwtd_dir"], call["file"])
+        line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "UWWTD", "input": call["file"]}
+        if not os.path.exists(path):
+            line["status"] = not_downloaded(cfg, path)
         else:
             try:
-                part = uwwtd_pair(points_path, plants_path, cfg)
+                part, inactive = uwwtd_call(path, call, cfg)
             except Exception as err:  # one unreadable file must not hide the others
                 line["status"] = f"unreadable: {type(err).__name__}: {err}"[:400]
             else:
-                part = part[~part["key"].isin(taken)].assign(input=points_name)
+                part = part[~part["key"].isin(taken)].assign(input=call["file"])
                 taken |= set(part["key"])
                 parts.append(part)
-                located = "" if os.path.exists(plants_path) else f", without {plants_name}"
-                line.update(status=f"used{located}", outfalls=len(part), new_codes=part["key"].nunique())
+                line.update(status=f"used ({inactive} inactive points left out)", outfalls=len(part),
+                            new_codes=part["key"].nunique())  # fmt: skip
         log = logger.info if line["status"].startswith("used") else logger.warning
-        log("UWWTD %s: %s (%d outfalls, %d new plant codes)", points_name, line["status"], line["outfalls"],
+        log("UWWTD %s: %s (%d outfalls, %d new plant codes)", call["file"], line["status"], line["outfalls"],
             line["new_codes"])  # fmt: skip
         lines.append(line)
     empty = pd.DataFrame(columns=[*TRUTH_COLUMNS, *REPORTED_PLANT, "input"])

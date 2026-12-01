@@ -46,17 +46,19 @@ def setup(tmp_path, radii=(0, 1, 10)):
     rx = load_config("release_export")
     rx["paths"] = {**rx["paths"], "release_filepath": str(tmp_path / "release.gpkg")}
     release.to_file(rx["paths"]["release_filepath"], layer=rx["layers"]["points"], driver="GPKG")
-    # real outfalls (the newest Waterbase table, semicolons): DE1 on T, DE2 on M, DE3 at the plant; DE2 also
-    # reports an outfall at its own reported location, 3 km from our point (not an outfall), and an inactive one
+    # real outfalls (the 2022 call: a zip of Article 15 tables, semicolons): DE1 on T, DE2 on M, DE3 at the plant;
+    # DE2 also reports an outfall at its own reported location, 3 km from our point (not an outfall), and DE1 an
+    # inactive one. The 2024 call is not there (its download failed).
     os.makedirs(cfg["paths"]["uwwtd_dir"])
-    pd.DataFrame({
+    points = pd.DataFrame({
         "uwwCode": ["DE1", "DE2", "DE3", "DE2", "DE1"], "dcpCode": ["o1", "o2", "o3", "o2b", "o1_old"],
         "dcpLatitude": [lat3(10), lat3(40), lat3(20), 49.93, 49.5], "dcpLongitude": [lon15(3), lon15(8), lon3(30), 8.04, 8.5],
-        "dcpWaterBodyType": ["FW", "FW", "fw", "FW", "FW"], "dcpState": ["1", "1", "1", "1", "0"],
-    }).to_csv(os.path.join(cfg["paths"]["uwwtd_dir"], "DischargePoints_v10.csv"), index=False, sep=";")  # fmt: skip
-    pd.DataFrame({"UWWCODE": ["DE2"], "UWWLATITUDE": [49.93], "UWWLONGITUDE": [8.04]}).to_csv(
-        os.path.join(cfg["paths"]["uwwtd_dir"], "UWWTPS_v10.csv"), index=False
-    )
+        "dcpWaterBodyType": ["FW", "FW", "fw", "FW", "FW"], "dcpState": ["Yes", "Yes", "Yes", "Yes", "No"],
+    })  # fmt: skip
+    plants_table = pd.DataFrame({"UWWCODE": ["DE2"], "UWWLATITUDE": [49.93], "UWWLONGITUDE": [8.04]})
+    with zipfile.ZipFile(os.path.join(cfg["paths"]["uwwtd_dir"], "UWWTD_ref2022_Art15_reported.zip"), "w") as zf:
+        zf.writestr("DischargePoints.csv", "\ufeff" + points.to_csv(index=False, sep=";"))
+        zf.writestr("UWWTPS.csv", plants_table.to_csv(index=False))
     # Canada: one row per facility and point; 4711's point of entry (on T) is its outfall, not its final discharge
     # point at the plant, nor its overflow; 4712 (no plant of ours) has only a final discharge point
     types = ["Final Discharge Point", "Point of Entry", "Combined Sewer Overflow Point", "Final Discharge Point"]
@@ -68,10 +70,11 @@ def setup(tmp_path, radii=(0, 1, 10)):
         zf.writestr("HydroWASTE_v10/HydroWASTE_v10.csv", pd.DataFrame(
             {"WASTE_ID": [7], "LAT_OUT": [lat15(5)], "LON_OUT": [lon15(8)], "HYRIV_ID": [2], "COAST_10KM": [0]}
         ).to_csv(index=False))  # fmt: skip
-    # the fetch's manifest: why the map layer of 2022 is not there
-    os.makedirs(cfg["paths"]["validation_dir"], exist_ok=True)
+    # the fetch's manifest: why the 2024 call is not there
     with open(os.path.join(cfg["paths"]["validation_dir"], "manifest.json"), "w") as fh:
-        json.dump({"eea_uwwtd/DischargePoints_2022.geojson": {"error": "ConnectTimeout: no answer"}}, fh)
+        json.dump(
+            {"eea_uwwtd/UWWTD_ref2024_Art15_reported_PROVISIONAL.zip": {"error": "ConnectTimeout: no answer"}}, fh
+        )
     write_echo(cfg)
     return cfg, rx
 
@@ -134,11 +137,14 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
     # every truth file listed: used or why not, and the plants linked to it
     lines = sources.set_index("input")
     assert (
-        lines.loc["DischargePoints_v10.csv", "status"] == "used"
-        and lines.loc["DischargePoints_v10.csv", "plants_linked"] == 3
+        lines.loc["UWWTD_ref2022_Art15_reported.zip", "status"] == "used (1 inactive points left out)"
+        and lines.loc["UWWTD_ref2022_Art15_reported.zip", "plants_linked"] == 3
     )
-    assert lines.loc["DischargePoints_2022.geojson", "status"] == "not downloaded: ConnectTimeout: no answer"
-    assert lines.loc["DischargePoints_v10.csv", "outfalls"] == 4  # the inactive one left out
+    assert (
+        lines.loc["UWWTD_ref2024_Art15_reported_PROVISIONAL.zip", "status"]
+        == "not downloaded: ConnectTimeout: no answer"
+    )
+    assert lines.loc["UWWTD_ref2022_Art15_reported.zip", "outfalls"] == 4  # the inactive one left out
     assert lines.loc["outfalls.zip", "plants_linked"] == 1 and lines.loc["wser.csv", "plants_linked"] == 1
     assert lines.loc["outfalls.zip", "too_far"] == 1 and "002" not in set(plants["outfall"])  # the sign slip
     assert lines.loc["hw.zip", "status"] == "used"
@@ -169,36 +175,50 @@ def test_a_region_whose_files_did_not_come_is_left_out_and_listed(tmp_path, capl
     assert "US_NPDES left out of the validation" in caplog.text
 
 
-def test_uwwtd_pairs_newest_first_from_tables_and_map_layers(tmp_path):
+def test_uwwtd_calls_in_order_from_their_zips(tmp_path):
     cfg = load_config("discharge_validation")
     folder = tmp_path / "eea_uwwtd"
     folder.mkdir()
-    cfg["uwwtd_pairs"] = [["new.csv", "new_plants.csv"], ["map.geojson", "map_plants.geojson"], ["gone.csv", "x.csv"],
-                          ["broken.csv", "broken_plants.csv"]]  # fmt: skip
-    cfg["paths"] = {**cfg["paths"], "uwwtd_dir": str(folder)}
-    # the newest call as a Waterbase table (tabs, a byte-order mark, codes with spaces)
-    pd.DataFrame({"uwwCode": [" A ", "B", "C"], "dcpCode": ["a1", "b1", "c1"], "dcpLatitude": ["50.0", "51.0", "0"],
-                  "dcpLongitude": ["1.0", "0", "0"], "dcpWaterBodyType": ["FW", "CW", "FW"]}).to_csv(
-        folder / "new.csv", index=False, sep="\t", encoding="utf-8-sig")  # fmt: skip
-    # the older call as a map layer: B again (not taken), UK1 new; the coordinates are the geometry's
-    gpd.GeoDataFrame({"uwwCode": ["B", "UK1"], "dcpCode": ["b_old", "u1"], "dcpWaterBodyType": ["FW", "ES"],
-                      "dcpLatitude": [0.0, 0.0], "dcpLongitude": [0.0, 0.0]},
-                     geometry=[Point(2.0, 51.0), Point(-1.0, 52.0)], crs=4326).to_file(folder / "map.geojson")  # fmt: skip
-    gpd.GeoDataFrame({"uwwCode": ["UK1"]}, geometry=[Point(-1.0, 52.0005)], crs=4326).to_file(
-        folder / "map_plants.geojson"
-    )
-    pd.DataFrame({"code": ["C"]}).to_csv(folder / "broken.csv", index=False)
+    cfg["uwwtd_calls"] = [
+        {"file": "old.zip", "points": "DischargePoints.csv", "plants": "UWWTPS.csv"},
+        {"file": "new.zip", "points": "DischargePoints.csv", "plants": "UWWTPs.csv"},
+        {"file": "gone.zip", "points": "DischargePoints.csv", "plants": "UWWTPS.csv"},
+        {"file": "broken.zip", "points": "DischargePoints.csv", "plants": "UWWTPS.csv"},
+    ]
+    cfg["paths"] = {**cfg["paths"], "uwwtd_dir": str(folder), "validation_dir": str(tmp_path)}
+
+    def call(name, points, plants, plants_member, sep=","):
+        with zipfile.ZipFile(folder / name, "w") as zf:
+            zf.writestr("sub/DischargePoints.csv", "\ufeff" + pd.DataFrame(points).to_csv(index=False, sep=sep))
+            zf.writestr(plants_member, pd.DataFrame(plants).to_csv(index=False))
+
+    # the first call (tabs, codes with spaces): A, B; C has no location (0, 0); D inactive (No)
+    call("old.zip", {"uwwCode": [" A ", "B", "C", "D"], "dcpCode": ["a1", "b1", "c1", "d1"],
+                     "dcpLatitude": ["50.0", "51.0", "0", "52"], "dcpLongitude": ["1.0", "2.0", "0", "3"],
+                     "dcpWaterBodyType": ["FW", "CW", "FW", "FW"], "dcpState": ["Yes", "Yes", "Yes", "No"]},
+         {"uwwCode": ["A"], "uwwLatitude": [50.0005], "uwwLongitude": [1.0]}, "UWWTPS.csv", sep="\t")  # fmt: skip
+    # the second: B again (not taken), E new, F inactive (0), G state 2 (kept)
+    call("new.zip", {"Country Code": ["X"] * 4, "dcpState": ["1", "1", "0", "2"], "uwwCode": ["B", "E", "F", "G"],
+                     "dcpCode": ["b_new", "e1", "f1", "g1"], "dcpLatitude": [51.5, 53.0, 54.0, 55.0],
+                     "dcpLongitude": [2.5, 4.0, 5.0, 6.0], "dcpWaterBodyType": ["FW", "ES", "FW", "LF"]},
+         {"uwwCode": ["E"], "uwwLatitude": [53.0], "uwwLongitude": [4.0]}, "UWWTPs.csv")  # fmt: skip
+    with zipfile.ZipFile(folder / "broken.zip", "w") as zf:
+        zf.writestr("Agglomerations.csv", "aggCode\nX\n")
     out, lines = dv.load_uwwtd(cfg)
-    assert out["outfall"].tolist() == ["a1", "b1", "u1"]  # C's (0, 0) is no location; B not from the older call
-    assert out["key"].tolist() == ["A", "B", "UK1"] and out["input"].tolist() == ["new.csv", "new.csv", "map.geojson"]
+    assert out["outfall"].tolist() == ["a1", "b1", "e1", "g1"]  # C no location, D and F inactive, B from the first
+    assert out["key"].tolist() == ["A", "B", "E", "G"] and out["input"].tolist() == ["old.zip"] * 2 + ["new.zip"] * 2
     assert (
-        out.loc[out["key"] == "UK1", "lon"].item() == -1.0
-        and out.loc[out["key"] == "UK1", "plant_lat"].item() == 52.0005
+        out.loc[out["key"] == "A", "plant_lat"].item() == 50.0005 and out.loc[out["key"] == "E", "kind"].item() == "ES"
     )
     status = {line["input"]: line["status"] for line in lines}
-    assert status["new.csv"] == "used, without new_plants.csv" and status["map.geojson"] == "used"
-    assert status["gone.csv"].startswith("not downloaded")
-    assert status["broken.csv"].startswith("unreadable: KeyError") and "uwwcode" in status["broken.csv"]
+    assert (
+        status["old.zip"] == "used (1 inactive points left out)"
+        and status["new.zip"] == "used (1 inactive points left out)"
+    )
+    assert status["gone.zip"].startswith("not downloaded")
+    assert (
+        status["broken.zip"].startswith("unreadable: KeyError") and "has no DischargePoints.csv" in status["broken.zip"]
+    )
 
 
 def test_fetch_gives_up_on_a_host_that_does_not_answer_and_goes_on(tmp_path, monkeypatch):
