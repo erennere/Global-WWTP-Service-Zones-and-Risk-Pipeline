@@ -495,16 +495,17 @@ class Discharge(Section):
 class DischargeValidation(Section):
     """The discharge locations against real outfalls (wwtp/data_merge/discharge_validation.py)."""
 
-    uwwtd_services: list[str] = Field(min_length=1)
-    uwwtd_plant_services: list[str] = Field(min_length=1)
-    page_size: PositiveInt
     request_timeout_seconds: PositiveInt
+    connect_timeout_seconds: PositiveInt
+    request_headers: dict[str, str]
+    page_size: PositiveInt
+    sources: dict[str, NationalSource] = Field(min_length=1)
+    uwwtd_pairs: list[Annotated[list[str], Field(min_length=2, max_length=2)]] = Field(min_length=1)
+    uwwtd_encoding: str
     wser_id_column: str
     wser_lat_pattern: str
     wser_lon_pattern: str
     wser_encoding: str
-    echo_outfalls_url: str
-    echo_npdes_url: str
     echo_encoding: str
     echo_sic: str
     echo_naics: str
@@ -521,6 +522,14 @@ class DischargeValidation(Section):
     radii_km: list[NonNegativeFloat] = Field(min_length=1)
     flow_factor: Annotated[float, Field(gt=1)]
     paths: Paths
+
+    @model_validator(mode="after")
+    def pairs_name_downloaded_files(self):
+        files = {name for source in self.sources.values() for name in source.files}
+        missing = sorted({name for pair in self.uwwtd_pairs for name in pair} - files)
+        if missing:
+            raise ValueError(f"uwwtd_pairs: {missing} are not among the sources' files")
+        return self
 
 
 class RasterAnnotations(Strict):

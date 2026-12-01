@@ -118,6 +118,11 @@ def test_snakemake_alone_runs_nothing(work):
             CALIBRATION - {"national_registers", "calibration_results"},  # the fetch: SDG 6.3.1, polygons
             SWEEP - {"national_data_fetch"},
         ),
+        (  # the real outfalls downloaded by a local rule of their own, not national_data's
+            "discharge_validation",
+            {"discharge_truth", "discharge_validation", "hydrosheds", "release_export"},
+            SWEEP | FIGURES | {"national_data_fetch"},
+        ),
     ],
 )
 def test_each_target_plans_only_its_part(work, target, wanted, unwanted):

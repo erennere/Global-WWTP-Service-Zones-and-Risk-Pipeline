@@ -1,20 +1,27 @@
 """The discharge locations of the release against real, reported outfalls (stage discharge_validation).
 
-Settings: config.yaml, section ``discharge_validation`` (and ``discharge`` for the tracing). Command:
-``python -m wwtp.data_merge.discharge_validation``; Snakemake: ``snakemake discharge_validation`` (runs again
-whenever the release file changes).
+Settings: config.yaml, section ``discharge_validation`` (and ``discharge`` for the tracing). Commands
+(``python -m wwtp.data_merge.discharge_validation <command>``)::
+
+    fetch   the real outfalls' files (``sources``) into ``paths.validation_dir``/<source>/ (national_data's
+            fetch: files already there are kept; manifest.json there records each file or its error).
+            Needs internet: the Snakemake rule discharge_truth is a local rule (login node). No failed file stops
+            it: what is missing is left out of the validation and listed in its sources.csv.
+    run     the validation (Snakemake: ``snakemake discharge_validation``; runs again whenever the release
+            file changes, after discharge_truth).
 
 Real outfalls (the truth):
 
-- EU / EEA (and the UK from the older call): the UWWTD discharge points of the EEA (``uwwtd_services``, newest
-  first; CC BY 4.0), linked to our plants by ``uwwCode``; ``dcpWaterBodyType`` tells what they discharge into:
-  FW freshwater, CW coastal water, ES estuary, LF / LC on land. Downloaded once into ``paths.uwwtd_points``.
-- Canada: the WSER identification file of national_data (``paths.wser``), linked by the facility ID (our
+- EU / EEA (and the UK from an older call): the UWWTD discharge points of the EEA (``uwwtd_pairs`` in
+  ``paths.uwwtd_dir``, newest call first, each call from two hosts; CC BY 4.0), linked to our plants by
+  ``uwwCode``; ``dcpWaterBodyType`` tells what they discharge into: FW freshwater, CW coastal water, ES estuary,
+  LF / LC on land.
+- Canada: the WSER identification file (``paths.wser``), linked by the facility ID (our
   plants with SOURCE_DS CA_WSER); the discharge-point columns are found by ``wser_lat_pattern`` /
   ``wser_lon_pattern``. When the file or the columns are missing, its columns are logged and Canada is left out.
-- United States: EPA ECHO ICIS-NPDES (weekly; ``echo_outfalls_url``, ``echo_npdes_url``, downloaded once into
-  ``paths.echo_dir``): the external outfalls of active individual sewage treatment permits, linked to our US plant
-  nearest to the permit holder's location (``us_match_m``; one to one). Missing columns are logged, the US left out.
+- United States: EPA ECHO ICIS-NPDES (``paths.echo_outfalls``, ``paths.echo_npdes``): the external outfalls of
+  active individual sewage treatment permits, linked to our US plant nearest to the permit holder's location
+  (``us_match_m``; one to one). Missing files or columns are logged, the US left out.
 
 An outfall reported within ``at_plant_m`` of our plant, or of the plant's location as the UWWTD reports it, is the
 plant's own location, not an outfall: it is left
@@ -36,12 +43,13 @@ Measures per plant and candidate, against the plant's outfall nearest to the can
 HydroRIVERS), ``flow_log10`` (|log10| of the candidate reach's mean discharge over the real reach's). Summaries for
 all plants, per water body type, per country and for the plants HydroWASTE has an outfall for (head to head).
 
-Writes ``paths.output_dir``/plants.csv (one row per plant and candidate) and summary.csv; prints the summary of
-all plants.
+Writes ``paths.output_dir``/plants.csv (one row per plant and candidate), summary.csv and sources.csv (each truth
+file: used or why not, its outfalls, the plants linked to it); prints the summary of all plants and the sources.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 import multiprocessing
 import os
@@ -58,8 +66,9 @@ from pyproj import Geod
 from scipy.spatial import cKDTree
 from shapely.ops import nearest_points
 
+from ..pop_validation_scripts import national_data
 from ..starter import load_config
-from ..utils import atomic_output, configure_logging, default_cpu_workers, requests_session_with_retries, run_with_retry
+from ..utils import atomic_output, configure_logging, default_cpu_workers, run_with_retry
 from . import discharge as dis
 
 logger = logging.getLogger(__name__)
@@ -69,82 +78,146 @@ FRESHWATER, COASTAL, ESTUARY = "FW", "CW", "ES"
 TRUTH_COLUMNS = ["source", "key", "outfall", "lon", "lat", "kind"]
 # the plant's own location as the truth source reports it (UWWTD), to tell outfalls reported at the plant
 REPORTED_PLANT = ["plant_lon", "plant_lat"]
+SOURCE_COLUMNS = ["truth", "input", "status", "outfalls", "new_codes"]
 
 
 # --------------------------------------------------------------------------- #
 # Real outfalls                                                               #
 # --------------------------------------------------------------------------- #
-def features(session, url, fields, cfg):
-    """Every feature of an ArcGIS layer: (attributes, longitude, latitude), page by page (EPSG:4326 geometry)."""
-    offset = 0
-    while True:
-        params = {"where": "1=1", "outFields": fields, "returnGeometry": "true", "outSR": "4326", "f": "json",
-                  "orderByFields": "OBJECTID", "resultOffset": str(offset),
-                  "resultRecordCount": str(int(cfg["page_size"]))}  # fmt: skip
-        response = session.get(f"{url}/query", params=params, timeout=int(cfg["request_timeout_seconds"]))
-        response.raise_for_status()
-        page = response.json()
-        if "error" in page:
-            raise RuntimeError(f"{url}: {page['error']}")
-        for feature in page["features"]:
-            g = feature["geometry"] if "geometry" in feature else None
-            yield feature["attributes"], (g["x"] if g else None), (g["y"] if g else None)
-        offset += len(page["features"])
-        if not page["features"] or not ("exceededTransferLimit" in page and page["exceededTransferLimit"]):
-            break
+def fetch(cfg):
+    """The files of ``sources`` (national_data's fetch, with a short connect timeout: a host that does not answer
+    is given up after ``connect_timeout_seconds`` per try). Returns the manifest entries of these files."""
+    timeout = (int(cfg["connect_timeout_seconds"]), int(cfg["request_timeout_seconds"]))
+    nd_cfg = {"sources": cfg["sources"], "paths": {"validation_dir": cfg["paths"]["validation_dir"]},
+              "request_headers": cfg["request_headers"], "page_size": cfg["page_size"],
+              "request_timeout_seconds": timeout}  # fmt: skip
+    manifest = national_data.fetch_all(nd_cfg)
+    keys = [f"{source}/{name}" for source, entry in cfg["sources"].items() for name in entry["files"]]
+    for key in keys:
+        if "error" in manifest[key]:
+            logger.warning("%s: not downloaded (%s); left out of the validation", key, manifest[key]["error"])
+        else:
+            logger.info("%s: %s bytes", key, manifest[key]["bytes"])
+    return {key: manifest[key] for key in keys}
 
 
-def fetch_uwwtd(cfg):
-    """UWWTD discharge points, from ``paths.uwwtd_points`` or (first time) the EEA services, newest first (a
-    plant code found in a newer call is not taken from an older one), with the reported plant location
-    (``uwwtd_plant_services``: plant_lon, plant_lat) to tell outfalls reported at the plant itself."""
-    path = cfg["paths"]["uwwtd_points"]
-    if os.path.exists(path):
-        return pd.read_csv(path, dtype={"key": str, "outfall": str, "kind": str})
-    session, parts, codes = requests_session_with_retries(), [], set()
-    for url in cfg["uwwtd_services"]:
-        rows = []
-        for a, x, y in features(session, url, "uwwCode,dcpCode,dcpWaterBodyType,dcpLatitude,dcpLongitude", cfg):
-            lon, lat = (x, y) if x is not None else (a["dcpLongitude"], a["dcpLatitude"])
-            rows.append({"source": "UWWTD", "key": a["uwwCode"], "outfall": a["dcpCode"], "lon": lon, "lat": lat,
-                         "kind": a["dcpWaterBodyType"]})  # fmt: skip
-        part = pd.DataFrame(rows, columns=TRUTH_COLUMNS)
-        part = part[~part["key"].isin(codes)]
-        codes |= set(part["key"].dropna())
-        logger.info("%s: %d discharge points (%d new plant codes)", url, len(part), part["key"].nunique())
-        parts.append(part)
-    out = pd.concat(parts, ignore_index=True)
-    plants = {}
-    for url in cfg["uwwtd_plant_services"]:
-        for a, x, y in features(session, url, "uwwCode,uwwLatitude,uwwLongitude", cfg):
-            if a["uwwCode"] not in plants:
-                plants[a["uwwCode"]] = (x, y) if x is not None else (a["uwwLongitude"], a["uwwLatitude"])
-    located = pd.DataFrame.from_dict(plants, orient="index", columns=REPORTED_PLANT)
-    out = out.join(located, on="key")
-    with atomic_output(path) as tmp:
-        out.to_csv(tmp, index=False)
-    return out
+def read_layer(path, cfg):
+    """A Waterbase table (.csv, as text; the delimiter is the one its header line has most of) or a map layer
+    (.geojson; ``_x`` / ``_y`` from the geometry). Column names in lower case."""
+    if path.lower().endswith(".csv"):
+        with open(path, encoding=cfg["uwwtd_encoding"], errors="replace") as fh:
+            header = fh.readline()
+        sep = max([",", ";", "\t", "|"], key=header.count)
+        df = pd.read_csv(path, sep=sep, dtype=str, encoding=cfg["uwwtd_encoding"], encoding_errors="replace")
+    else:
+        layer = pyogrio.read_dataframe(path)
+        df = pd.DataFrame(layer.drop(columns="geometry"))
+        has = layer.geometry.notna() & ~layer.geometry.is_empty
+        df["_x"], df["_y"] = np.nan, np.nan
+        df.loc[has.to_numpy(), "_x"] = layer.geometry[has].x.to_numpy()
+        df.loc[has.to_numpy(), "_y"] = layer.geometry[has].y.to_numpy()
+    df.columns = [str(c).strip().lower() for c in df.columns]
+    return df
+
+
+def need(df, columns, path):
+    missing = [c for c in columns if c not in df.columns]
+    if missing:
+        raise KeyError(f"{os.path.basename(path)} lacks {missing}; its columns: {list(df.columns)}")
+
+
+def lonlat(df, prefix, path):
+    """Longitude and latitude: the geometry's, else the ``<prefix>longitude`` / ``<prefix>latitude`` columns;
+    NaN where missing, out of range or exactly (0, 0)."""
+    columns = [f"{prefix}longitude", f"{prefix}latitude"]
+    if "_x" not in df.columns:
+        need(df, columns, path)
+    lon, lat = (pd.to_numeric(df[c], errors="coerce") if c in df.columns else pd.Series(np.nan, index=df.index)
+                for c in columns)  # fmt: skip
+    if "_x" in df.columns:
+        lon, lat = df["_x"].where(df["_x"].notna(), lon), df["_y"].where(df["_y"].notna(), lat)
+    lon, lat = lon.astype(float), lat.astype(float)
+    bad = (lon.abs() > 180) | (lat.abs() > 90) | ((lon == 0) & (lat == 0))
+    return lon.mask(bad), lat.mask(bad)
+
+
+def codes(series):
+    return series.astype(str).str.strip().replace({"nan": "", "None": ""})
+
+
+def uwwtd_pair(points_path, plants_path, cfg):
+    """One UWWTD call: its active discharge points (TRUTH_COLUMNS) with the plant's reported location
+    (REPORTED_PLANT; NaN when ``plants_path`` is not there)."""
+    p = read_layer(points_path, cfg)
+    need(p, ["uwwcode", "dcpcode", "dcpwaterbodytype"], points_path)
+    lon, lat = lonlat(p, "dcp", points_path)
+    out = pd.DataFrame({"source": "UWWTD", "key": codes(p["uwwcode"]), "outfall": codes(p["dcpcode"]), "lon": lon,
+                        "lat": lat, "kind": codes(p["dcpwaterbodytype"]).str.upper()})  # fmt: skip
+    if "dcpstate" in p.columns:  # 0: inactive
+        out = out[pd.to_numeric(p["dcpstate"], errors="coerce").ne(0).to_numpy()]
+    out = out[out["key"].ne("")].dropna(subset=["lon", "lat"])
+    out[REPORTED_PLANT] = np.nan
+    if os.path.exists(plants_path):
+        q = read_layer(plants_path, cfg)
+        need(q, ["uwwcode"], plants_path)
+        qlon, qlat = lonlat(q, "uww", plants_path)
+        located = pd.DataFrame({"key": codes(q["uwwcode"]), "plant_lon": qlon, "plant_lat": qlat})
+        located = located.dropna(subset=REPORTED_PLANT).drop_duplicates("key").set_index("key")
+        out = out.drop(columns=REPORTED_PLANT).join(located, on="key")
+    return out[[*TRUTH_COLUMNS, *REPORTED_PLANT]].reset_index(drop=True)
+
+
+def load_uwwtd(cfg):
+    """The UWWTD outfalls of the pairs of ``uwwtd_pairs`` that are there, newest first (a plant code is taken from
+    the first pair that has it), and a line per pair for sources.csv."""
+    folder, parts, taken, lines = cfg["paths"]["uwwtd_dir"], [], set(), []
+    for points_name, plants_name in cfg["uwwtd_pairs"]:
+        points_path, plants_path = os.path.join(folder, points_name), os.path.join(folder, plants_name)
+        line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "UWWTD", "input": points_name}
+        if not os.path.exists(points_path):
+            line["status"] = "not downloaded (manifest.json of discharge_truth says why)"
+        else:
+            try:
+                part = uwwtd_pair(points_path, plants_path, cfg)
+            except Exception as err:  # one unreadable file must not hide the others
+                line["status"] = f"unreadable: {type(err).__name__}: {err}"[:400]
+            else:
+                part = part[~part["key"].isin(taken)].assign(input=points_name)
+                taken |= set(part["key"])
+                parts.append(part)
+                located = "" if os.path.exists(plants_path) else f", without {plants_name}"
+                line.update(status=f"used{located}", outfalls=len(part), new_codes=part["key"].nunique())
+        log = logger.info if line["status"].startswith("used") else logger.warning
+        log("UWWTD %s: %s (%d outfalls, %d new plant codes)", points_name, line["status"], line["outfalls"],
+            line["new_codes"])  # fmt: skip
+        lines.append(line)
+    empty = pd.DataFrame(columns=[*TRUTH_COLUMNS, *REPORTED_PLANT, "input"])
+    return (pd.concat(parts, ignore_index=True) if parts else empty), lines
 
 
 def load_wser(cfg):
-    """Canada's WSER discharge points by facility ID; empty (columns logged) when the file or columns are missing."""
+    """Canada's WSER discharge points by facility ID, and its line for sources.csv; empty (columns logged) when
+    the file or the columns are missing."""
     path = cfg["paths"]["wser"]
+    line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "CA_WSER", "input": os.path.basename(path)}
+    empty = pd.DataFrame(columns=[*TRUTH_COLUMNS, *REPORTED_PLANT, "input"])
     if not os.path.exists(path):
-        logger.warning("Canada left out: %s not there (national_data fetch)", path)
-        return pd.DataFrame(columns=TRUTH_COLUMNS)
+        logger.warning("Canada left out: %s not there (discharge_truth)", path)
+        return empty, line | {"status": "not downloaded (manifest.json of discharge_truth says why)"}
     df = pd.read_csv(path, dtype=str, encoding=cfg["wser_encoding"])
     lat = [c for c in df.columns if re.search(cfg["wser_lat_pattern"], c)]
     lon = [c for c in df.columns if re.search(cfg["wser_lon_pattern"], c)]
     if len(lat) != 1 or len(lon) != 1 or cfg["wser_id_column"] not in df.columns:
         logger.warning("Canada left out: no single discharge-point latitude / longitude column in %s; columns: %s",
                        path, list(df.columns))  # fmt: skip
-        return pd.DataFrame(columns=TRUTH_COLUMNS)
+        return empty, line | {"status": f"unreadable: no single discharge-point column; columns {list(df.columns)}"}
     out = pd.DataFrame({"source": "CA_WSER", "key": df[cfg["wser_id_column"]].str.strip(), "outfall": None,
                         "lon": pd.to_numeric(df[lon[0]], errors="coerce"),
                         "lat": pd.to_numeric(df[lat[0]], errors="coerce"), "kind": None})  # fmt: skip
     out = out.dropna(subset=["key", "lon", "lat"]).drop_duplicates(["key", "lon", "lat"])
     logger.info("Canada: %d discharge points of %d facilities (%s, %s)", len(out), out["key"].nunique(), lat[0], lon[0])
-    return out[TRUTH_COLUMNS].assign(plant_lon=np.nan, plant_lat=np.nan)
+    line.update(status="used", outfalls=len(out), new_codes=out["key"].nunique())
+    return out[TRUTH_COLUMNS].assign(plant_lon=np.nan, plant_lat=np.nan, input=line["input"]), line
 
 
 def plant_keys(points):
@@ -156,18 +229,6 @@ def plant_keys(points):
         pd.DataFrame({"plant": points.index, "source": "CA_WSER", "key": wser.astype(str).str.strip()})[wser.notna()],
     ])  # fmt: skip
     return keys[keys["key"].ne("") & keys["key"].ne("nan")]
-
-
-def fetch_file(session, url, path, cfg):
-    """``url`` into ``path`` unless it is there."""
-    if os.path.exists(path):
-        return
-    logger.info("downloading %s", url)
-    with session.get(url, stream=True, timeout=int(cfg["request_timeout_seconds"])) as response:
-        response.raise_for_status()
-        with atomic_output(path) as tmp, open(tmp, "wb") as out:
-            for chunk in response.iter_content(chunk_size=1 << 22):
-                out.write(chunk)
 
 
 def zip_csv(path, name, columns, cfg):
@@ -198,24 +259,22 @@ def load_us(points, cfg):
     """US: EPA ECHO ICIS-NPDES. The external outfalls (permitted-feature coordinates) of active individual sewage
     treatment permits (SIC ``echo_sic`` or NAICS ``echo_naics``), linked to our plant nearest to the permit
     holder's location (ICIS_FACILITIES) within ``us_match_m``, one permit per plant and one plant per permit.
-    Rows: plant + TRUTH_COLUMNS + REPORTED_PLANT (the permit holder's location); empty (logged) without the data."""
-    empty = pd.DataFrame(columns=["plant", *TRUTH_COLUMNS, *REPORTED_PLANT])
-    folder = cfg["paths"]["echo_dir"]
-    os.makedirs(folder, exist_ok=True)
-    session = requests_session_with_retries()
-    outfalls_zip, npdes_zip = (
-        os.path.join(folder, "npdes_outfalls_layer.zip"),
-        os.path.join(folder, "npdes_downloads.zip"),
-    )
-    fetch_file(session, cfg["echo_outfalls_url"], outfalls_zip, cfg)
-    fetch_file(session, cfg["echo_npdes_url"], npdes_zip, cfg)
+    Rows: plant + TRUTH_COLUMNS + REPORTED_PLANT (the permit holder's location) + input; empty (logged) without the
+    data. Also its line for sources.csv."""
+    outfalls_zip, npdes_zip = cfg["paths"]["echo_outfalls"], cfg["paths"]["echo_npdes"]
+    empty = pd.DataFrame(columns=["plant", *TRUTH_COLUMNS, *REPORTED_PLANT, "input"])
+    line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "US_NPDES", "input": os.path.basename(outfalls_zip)}
+    absent = [os.path.basename(p) for p in (outfalls_zip, npdes_zip) if not os.path.exists(p)]
+    if absent:
+        logger.warning("United States left out: %s not there (discharge_truth)", absent)
+        return empty, line | {"status": f"not downloaded: {absent} (manifest.json of discharge_truth says why)"}
     o = zip_csv(outfalls_zip, "NPDES_OUTFALLS_LAYER.csv", ["EXTERNAL_PERMIT_NMBR", "PERMIT_TYPE_CODE",
                 "PERMIT_STATUS_CODE", "SIC_CODES", "NAICS_CODES", "PERM_FEATURE_NMBR", "LATITUDE83", "LONGITUDE83",
                 "SUB_TYPE_DESC", "LATLONG_TYPE"], cfg)  # fmt: skip
     f = zip_csv(npdes_zip, "ICIS_FACILITIES.csv", ["NPDES_ID", "GEOCODE_LATITUDE", "GEOCODE_LONGITUDE"], cfg)
     if o is None or f is None:
         logger.warning("United States left out")
-        return empty
+        return empty, line | {"status": "unreadable: a file or column is missing (see the log)"}
     sewage = o["SIC_CODES"].fillna("").str.contains(cfg["echo_sic"]) | o["NAICS_CODES"].fillna("").str.contains(
         cfg["echo_naics"]
     )
@@ -240,8 +299,9 @@ def load_us(points, cfg):
     us = points[points["ISO_2"].isin(cfg["us_countries"])]
     logger.info("United States: %d sewage permits with outfall coordinates, %d with a location; %d US plants",
                 o["EXTERNAL_PERMIT_NMBR"].nunique(), len(f), len(us))  # fmt: skip
+    line.update(status="used", outfalls=len(o), new_codes=o["EXTERNAL_PERMIT_NMBR"].nunique())
     if not len(f) or not len(us):
-        return empty
+        return empty, line
     chord = 2 * np.sin(float(cfg["us_match_m"]) / 2 / 6_371_008.8)  # metres on the mean Earth sphere as a chord
     dist, near = cKDTree(unit_xyz(f["plant_lon"], f["plant_lat"])).query(
         unit_xyz(us.geometry.x, us.geometry.y), distance_upper_bound=chord
@@ -252,9 +312,9 @@ def load_us(points, cfg):
     pairs = pairs.merge(f[["NPDES_ID", "plant_lon", "plant_lat"]], left_on="key", right_on="NPDES_ID")
     out = pairs.merge(o[["EXTERNAL_PERMIT_NMBR", "PERM_FEATURE_NMBR", "lon", "lat"]], left_on="key",
                       right_on="EXTERNAL_PERMIT_NMBR")  # fmt: skip
-    out = out.assign(source="US_NPDES", outfall=out["PERM_FEATURE_NMBR"], kind=None)
+    out = out.assign(source="US_NPDES", outfall=out["PERM_FEATURE_NMBR"], kind=None, input=line["input"])
     logger.info("United States: %d plants linked to a permit, %d outfalls", out["plant"].nunique(), len(out))
-    return out[["plant", *TRUTH_COLUMNS, *REPORTED_PLANT]]
+    return out[["plant", *TRUTH_COLUMNS, *REPORTED_PLANT, "input"]], line
 
 
 # --------------------------------------------------------------------------- #
@@ -379,7 +439,7 @@ def measure(name, cand, truth, table, cfg):
         rows["flow_log10"] = np.abs(np.log10(q_cand / q_true))
     rows.loc[~np.isfinite(rows["flow_log10"]) | ~scored, "flow_log10"] = np.nan
     rows["candidate"] = name
-    keep = ["candidate", "plant", "WASTE_ID", "ISO_2", "source", "key", "outfall", "kind", "at_plant", "lon", "lat",
+    keep = ["candidate", "plant", "WASTE_ID", "ISO_2", "source", "input", "key", "outfall", "kind", "at_plant", "lon", "lat",
             "true_reach", "reach", "type", "lon_cand", "lat_cand", "dist_km", "type_ok", "same_reach", "relation",
             "flow_log10"]  # fmt: skip
     return rows[keep]
@@ -426,9 +486,25 @@ def run(cfg, release_cfg):
     points = gpd.read_file(path, layer=layer, engine="pyogrio",
                            columns=["WASTE_ID", "ISO_2", "uwwCode", "SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID"])  # fmt: skip
     points = points.to_crs(4326)
-    keyed = pd.concat([fetch_uwwtd(cfg), load_wser(cfg)], ignore_index=True).dropna(subset=["key", "lon", "lat"])
+    uwwtd, lines = load_uwwtd(cfg)
+    wser, line = load_wser(cfg)
+    us, us_line = load_us(points, cfg)
+    lines += [line, us_line]
+    keyed = pd.concat([uwwtd, wser], ignore_index=True).dropna(subset=["key", "lon", "lat"])
     keyed["key"] = keyed["key"].astype(str).str.strip()
-    truth = pd.concat([plant_keys(points).merge(keyed, on=["source", "key"]), load_us(points, cfg)], ignore_index=True)
+    truth = pd.concat([plant_keys(points).merge(keyed, on=["source", "key"]), us], ignore_index=True)
+    out = cfg["paths"]["output_dir"]
+    os.makedirs(out, exist_ok=True)
+    sources = pd.DataFrame(lines, columns=SOURCE_COLUMNS)
+    sources["plants_linked"] = sources["input"].map(truth.groupby("input")["plant"].nunique()).fillna(0).astype(int)
+    with atomic_output(os.path.join(out, "sources.csv")) as tmp:
+        sources.to_csv(tmp, index=False)
+    for name, part in sources.groupby("truth", sort=False):
+        if not part["plants_linked"].sum():
+            logger.warning("%s left out of the validation: no plant linked (%s)", name, "; ".join(part["status"]))
+    if truth.empty:
+        raise RuntimeError(f"no real outfall linked to a plant; see {out}/sources.csv")
+    truth["plant"] = truth["plant"].astype(int)
     truth["WASTE_ID"] = points["WASTE_ID"].to_numpy()[truth["plant"].to_numpy()]
     truth["ISO_2"] = points["ISO_2"].to_numpy()[truth["plant"].to_numpy()]
     plant_xy = points.geometry.iloc[truth["plant"].to_numpy()]
@@ -462,8 +538,6 @@ def run(cfg, release_cfg):
     found.append(measure("nearest_reach", nearest(subset, cfg), truth, table, cfg))
     plants = pd.concat(found, ignore_index=True)
     summary = summarize(plants, cfg)
-    out = cfg["paths"]["output_dir"]
-    os.makedirs(out, exist_ok=True)
     with atomic_output(os.path.join(out, "plants.csv")) as tmp:
         plants.to_csv(tmp, index=False)
     with atomic_output(os.path.join(out, "summary.csv")) as tmp:
@@ -476,12 +550,19 @@ def run(cfg, release_cfg):
         print(
             f"\n== water body type\n{summary[summary['group'] == 'water body type'].drop(columns='group').to_string(index=False)}"
         )
-    print(f"\nwritten: {out}/plants.csv, {out}/summary.csv")
-    return plants, summary
+        print(f"\n== sources\n{sources.to_string(index=False)}")
+    print(f"\nwritten: {out}/plants.csv, {out}/summary.csv, {out}/sources.csv")
+    return plants, summary, sources
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("command", choices=["fetch", "run"])
+    args = parser.parse_args()
     cfg = load_config(script_name="discharge_validation")
+    if args.command == "fetch":
+        fetch(cfg)
+        return
     cfg["discharge"] = load_config(script_name="discharge")
     run(cfg, load_config(script_name="release_export"))
 

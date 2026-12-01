@@ -1087,25 +1087,58 @@ discharge:
 # larger-river radii, HydroWASTE's outfall and the nearest reach, measured against the UWWTD discharge points
 # (EU/EEA, UK), Canada's WSER and the US EPA ICIS-NPDES outfalls.
 discharge_validation:
-  # UWWTD discharge points (EEA ArcGIS services, CC BY 4.0), newest first (2022: EU27, IS, NO, CH; 2020 adds the UK)
-  uwwtd_services:
-    - 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/DischargePoints_2022/MapServer/0'
-    - 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/DischargePoints_2020/MapServer/0'
-  # The plants' reported locations (same calls), to tell outfalls reported at the plant itself
-  uwwtd_plant_services:
-    - 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/TreatmentPlants_2022/MapServer/0'
-    - 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/TreatmentPlants_2020/MapServer/0'
-  page_size: 2000
-  request_timeout_seconds: 120
-  # Canada WSER identification file (national_data download): facility ID and the discharge-point coordinates,
+  # Real outfalls, downloaded on the login node (rule discharge_truth; national_data's source format, into
+  # paths.validation_dir/<source>/): every file is tried, a host that does not answer within
+  # connect_timeout_seconds is given up quickly, a failure is listed in paths.validation_dir/manifest.json and
+  # leaves that file out (sources.csv of the validation says what was used and what was not there).
+  request_timeout_seconds: 600
+  connect_timeout_seconds: 20
+  request_headers: {User-Agent: 'Mozilla/5.0 (compatible; wwtp-validation/1.0)'}
+  page_size: 1000
+  sources:
+    eea_uwwtd:   # UWWTD discharge points and plants (CC BY 4.0): the public Waterbase tables and the map services
+      required: false
+      peek: false
+      files:
+        DischargePoints_v10.csv: {kind: http, url: 'https://sdi.eea.europa.eu/webdav/datastore/public/eea_t_uwwtd-provisional_p_v10_r00/Provisional/CSV/DischargePoints.csv'}
+        UWWTPS_v10.csv: {kind: http, url: 'https://sdi.eea.europa.eu/webdav/datastore/public/eea_t_uwwtd-provisional_p_v10_r00/Provisional/CSV/UWWTPS.csv'}
+        DischargePoints_2022.geojson: {kind: arcgis, url: 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/DischargePoints_2022/MapServer/0'}
+        TreatmentPlants_2022.geojson: {kind: arcgis, url: 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/TreatmentPlants_2022/MapServer/0'}
+        DischargePoints_2020.geojson: {kind: arcgis, url: 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/DischargePoints_2020/MapServer/0'}
+        TreatmentPlants_2020.geojson: {kind: arcgis, url: 'https://water.discomap.eea.europa.eu/arcgis/rest/services/WISE_UWWTD/TreatmentPlants_2020/MapServer/0'}
+        DischargePoints_v08.csv: {kind: http, url: 'https://sdi.eea.europa.eu/webdav/datastore/public/eea_t_uwwtd-final_p_v08_r00/CSV/DischargePoints.csv'}
+        UWWTPS_v08.csv: {kind: http, url: 'https://sdi.eea.europa.eu/webdav/datastore/public/eea_t_uwwtd-final_p_v08_r00/CSV/UWWTPS.csv'}
+    can_eccc_wser:   # Wastewater Systems Effluent Regulations: facilities with their discharge points
+      required: false
+      peek: false
+      files:
+        Resaeu-Wser-identification.csv: {kind: http, url: 'https://data-donnees.az.ec.gc.ca/api/file?path=%2Fsubstances%2Fplaninfrastruture%2Fwastewater-systems-effluent-regulations-reported-data%2FResaeu-Wser-identification.csv'}
+    usa_epa_echo:   # EPA ECHO ICIS-NPDES (weekly): outfall coordinates per permit, the permit holders' locations
+      required: false
+      peek: false
+      files:
+        npdes_outfalls_layer.zip: {kind: http, url: 'https://echo.epa.gov/files/echodownloads/npdes_outfalls_layer.zip'}
+        npdes_downloads.zip: {kind: http, url: 'https://echo.epa.gov/files/echodownloads/npdes_downloads.zip'}
+  # UWWTD (discharge points, plants' reported locations) in paths.uwwtd_dir, newest data call first: a plant code
+  # takes its outfalls from the first pair that has it. The newest call comes twice (the Waterbase table on
+  # sdi.eea.europa.eu, the map service on water.discomap.eea.europa.eu), so that one host that does not answer
+  # leaves nothing out; the older calls add plants the newest lacks (the UK). Waterbase tables (.csv): columns
+  # uwwCode, dcpCode, dcpLatitude, dcpLongitude, dcpWaterBodyType (rows with dcpState 0, inactive, left out) and
+  # uwwCode, uwwLatitude, uwwLongitude (names in any case, the delimiter from the header line); map layers
+  # (.geojson): the same attributes, the geometry's coordinates.
+  uwwtd_pairs:
+    - [DischargePoints_v10.csv, UWWTPS_v10.csv]
+    - [DischargePoints_2022.geojson, TreatmentPlants_2022.geojson]
+    - [DischargePoints_2020.geojson, TreatmentPlants_2020.geojson]
+    - [DischargePoints_v08.csv, UWWTPS_v08.csv]
+  uwwtd_encoding: 'utf-8-sig'
+  # Canada WSER identification file (can_eccc_wser): facility ID and the discharge-point coordinates,
   # found by these patterns in the column names (the columns are logged when they are not found)
   wser_id_column: "Identification de l'installation/ Facility Identification"
   wser_lat_pattern: '(?i)(rejet|discharge|effluent).*lat'
   wser_lon_pattern: '(?i)(rejet|discharge|effluent).*lon'
   wser_encoding: 'cp1252'
-  # United States: EPA ECHO ICIS-NPDES (weekly), outfall coordinates per permit and the permit holders' locations
-  echo_outfalls_url: 'https://echo.epa.gov/files/echodownloads/npdes_outfalls_layer.zip'
-  echo_npdes_url: 'https://echo.epa.gov/files/echodownloads/npdes_downloads.zip'
+  # United States (usa_epa_echo)
   echo_encoding: 'latin-1'
   # sewage treatment permits: SIC 4952 (sewerage systems) or NAICS 221320 (sewage treatment facilities),
   # individual permits, not inactive, their external outfalls with the outfall's own coordinates
@@ -1132,9 +1165,11 @@ discharge_validation:
   flow_factor: 2
   paths:
     data_dir: null
-    uwwtd_points: '{data_dir}/validation_data/uwwtd_discharge_points/discharge_points.csv'
-    wser: '{data_dir}/validation_data/can_eccc_wser/Resaeu-Wser-identification.csv'
-    echo_dir: '{data_dir}/validation_data/us_echo'
+    validation_dir: '{data_dir}/validation_data/outfalls'
+    uwwtd_dir: '{data_dir}/validation_data/outfalls/eea_uwwtd'
+    wser: '{data_dir}/validation_data/outfalls/can_eccc_wser/Resaeu-Wser-identification.csv'
+    echo_outfalls: '{data_dir}/validation_data/outfalls/usa_epa_echo/npdes_outfalls_layer.zip'
+    echo_npdes: '{data_dir}/validation_data/outfalls/usa_epa_echo/npdes_downloads.zip'
     hydrowaste: '{data_dir}/figures/fig1/match/data/HydroWASTE_v10.csv'
     output_dir: '{data_dir}/release/discharge_validation'
 

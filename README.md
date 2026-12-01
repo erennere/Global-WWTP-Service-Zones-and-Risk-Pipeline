@@ -307,7 +307,7 @@ The pipeline relies on input data artifacts. Without these files or their config
 | `data/cities.csv` | optional city-based Voronoi approach | present |
 | `data/hydrorivers.gpkg` | river assignment and downstream risk chain, discharge columns of the release (`discharge`, with its spatial index) | missing |
 | `data/hydrosheds_v11/` | discharge columns of the release: HydroSHEDS v1.1 flow directions, accumulation, mask | downloaded by `snakemake hydrosheds` |
-| `data/validation_data/uwwtd_discharge_points/discharge_points.csv` | discharge validation: UWWTD discharge points (EEA) | downloaded by `discharge_validation` |
+| `data/validation_data/outfalls/` | discharge validation: real outfalls (UWWTD discharge points and plants, Canada WSER, US ECHO ICIS-NPDES), `manifest.json` | downloaded by `discharge_truth` (login node) |
 | `data/extra_points/UWWTD_TreatmentPlants.gpkg` | EU validation comparison | present |
 | `data/boundaries/ne_110m_admin_0_countries.shp` (+ sidecars) | figures and country overlays | present |
 

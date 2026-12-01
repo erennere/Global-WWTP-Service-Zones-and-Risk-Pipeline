@@ -29,8 +29,9 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
                                 those discharge columns added to the existing release file, in place (no
                                 rerun); the HydroSHEDS rasters are downloaded first (once)
     snakemake discharge_validation  the release's discharge locations against real outfalls (UWWTD discharge
-                                points, Canada WSER, US ICIS-NPDES), again whenever the release changes:
-                                data/release/discharge_validation/summary.csv
+                                points, Canada WSER, US ICIS-NPDES; downloaded first on the login node, once),
+                                again whenever the release changes: data/release/discharge_validation/
+                                summary.csv, sources.csv (which truth files were used, which were not there)
     snakemake national_data     downloads the validation references and national plant registers (on
                                 the login node) and describes them, with every register plant's distance
                                 to ours (data/validation_data/national_data/register_plants.gpkg, results.zip)
@@ -126,6 +127,7 @@ TARGETS = {
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
+    "discharge_truth": "real outfalls (UWWTD, Canada, US) downloaded (login node), for discharge_validation",
     "discharge_validation": "the release's discharge locations against real outfalls (UWWTD, Canada, US)",
     "fill_missing_population": "population for the rows of the existing population layers that have none (no raster before), in place",
     "national_data": "reference data downloaded (login node), national registers described",
@@ -422,12 +424,25 @@ if "discharge_release" in ONCE:
 
 
 DV = wf.config("discharge_validation")["paths"]
+rule discharge_truth:
+    """The real outfalls (UWWTD, Canada WSER, US ECHO), downloaded (needs internet: local) into
+    validation_data/outfalls. Every file is tried; a failed one is listed in its manifest.json and left out
+    (discharge_validation's sources.csv says so). Only the stamp is an output: a failed download must not take
+    the files that are already there with it.
+    """
+    localrule: True
+    output: touch(wf.stamp("discharge_truth"))
+    params: module="data_merge.discharge_validation", cli=["fetch"]
+    log: wf.log("discharge_truth")
+    shell: STAGE
+
+
 rule discharge_validation:
     """The release's discharge locations against real outfalls (UWWTD, Canada WSER, US ICIS-NPDES): our radii,
-    HydroWASTE, the nearest reach. Runs again whenever the release file changes; downloads the outfalls once."""
-    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"]
-    output: f"{DV['output_dir']}/summary.csv", f"{DV['output_dir']}/plants.csv"
-    params: module="data_merge.discharge_validation", cli=[]
+    HydroWASTE, the nearest reach. Runs again whenever the release file changes."""
+    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"], wf.stamp("discharge_truth")
+    output: [f"{DV['output_dir']}/{name}.csv" for name in ("summary", "plants", "sources")]
+    params: module="data_merge.discharge_validation", cli=["run"]
     log: wf.log("discharge_validation")
     threads: threads("discharge_validation")
     resources: **res("discharge_validation")
