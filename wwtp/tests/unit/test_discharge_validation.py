@@ -2,6 +2,7 @@
 test_discharge: the creek plant drains into tributary T (reach 5), which joins M (reach 2), which becomes reach 3."""
 
 import io
+import json
 import os
 import zipfile
 
@@ -26,7 +27,7 @@ def setup(tmp_path, radii=(0, 1, 10)):
     cfg.update({"radii_km": list(radii)})
     cfg["paths"] = {"validation_dir": str(tmp_path / "truth"), "uwwtd_dir": str(tmp_path / "truth" / "eea_uwwtd"),
                     "wser": str(tmp_path / "wser.csv"), "echo_outfalls": str(tmp_path / "echo" / "outfalls.zip"),
-                    "echo_npdes": str(tmp_path / "echo" / "npdes.zip"), "hydrowaste": str(tmp_path / "hw.csv"),
+                    "echo_npdes": str(tmp_path / "echo" / "npdes.zip"), "hydrowaste": str(tmp_path / "hw.zip"),
                     "output_dir": str(tmp_path / "out")}  # fmt: skip
     cfg["discharge"] = dcfg
     plants = [  # cell (row, col), uwwCode, SOURCE_DS, SOURCE_ID, HW_WASTE_ID
@@ -56,12 +57,21 @@ def setup(tmp_path, radii=(0, 1, 10)):
     pd.DataFrame({"UWWCODE": ["DE2"], "UWWLATITUDE": [49.93], "UWWLONGITUDE": [8.04]}).to_csv(
         os.path.join(cfg["paths"]["uwwtd_dir"], "UWWTPS_v10.csv"), index=False
     )
-    pd.DataFrame({WSER_ID: ["4711"], "Latitude du point de rejet / Discharge point latitude": [lat3(20)],
-                  "Longitude du point de rejet / Discharge point longitude": [lon15(3)],
-                  "Latitude": [0.0], "Longitude": [0.0]}).to_csv(cfg["paths"]["wser"], index=False, encoding="cp1252")  # fmt: skip
-    pd.DataFrame(
-        {"WASTE_ID": [7], "LAT_OUT": [lat15(5)], "LON_OUT": [lon15(8)], "HYRIV_ID": [2], "COAST_10KM": [0]}
-    ).to_csv(cfg["paths"]["hydrowaste"], index=False, encoding="latin-1")
+    # Canada: one row per facility and point; 4711's point of entry (on T) is its outfall, not its final discharge
+    # point at the plant, nor its overflow; 4712 (no plant of ours) has only a final discharge point
+    types = ["Final Discharge Point", "Point of Entry", "Combined Sewer Overflow Point", "Final Discharge Point"]
+    pd.DataFrame({WSER_ID: ["4711", "4711", "4711", "4712"], "Latitude/ Latitude": [lat3(20), lat3(20), 49.0, 50.0],
+                  "Longitude/ Longitude": [lon3(2), lon15(3), 8.0, 8.0],
+                  "Type de point (Anglais)/ Type of Point (English)": types}).to_csv(
+        cfg["paths"]["wser"], index=False, encoding="cp1252")  # fmt: skip
+    with zipfile.ZipFile(cfg["paths"]["hydrowaste"], "w") as zf:  # HydroWASTE as downloaded: the CSV in a zip
+        zf.writestr("HydroWASTE_v10/HydroWASTE_v10.csv", pd.DataFrame(
+            {"WASTE_ID": [7], "LAT_OUT": [lat15(5)], "LON_OUT": [lon15(8)], "HYRIV_ID": [2], "COAST_10KM": [0]}
+        ).to_csv(index=False))  # fmt: skip
+    # the fetch's manifest: why the map layer of 2022 is not there
+    os.makedirs(cfg["paths"]["validation_dir"], exist_ok=True)
+    with open(os.path.join(cfg["paths"]["validation_dir"], "manifest.json"), "w") as fh:
+        json.dump({"eea_uwwtd/DischargePoints_2022.geojson": {"error": "ConnectTimeout: no answer"}}, fh)
     write_echo(cfg)
     return cfg, rx
 
@@ -79,6 +89,8 @@ def write_echo(cfg):
          "LONGITUDE83": 8.3, "LATLONG_TYPE": "Facility"},
         {**outfall, "EXTERNAL_PERMIT_NMBR": "US0000002", "PERM_FEATURE_NMBR": "001", "LATITUDE83": 49.9,
          "LONGITUDE83": 8.3, "SIC_CODES": "2011"},  # a meat packer next door
+        {**outfall, "EXTERNAL_PERMIT_NMBR": "US0000001", "PERM_FEATURE_NMBR": "002", "LATITUDE83": lat3(5),
+         "LONGITUDE83": -lon15(3)},  # a sign slip: thousands of km away
     ]  # fmt: skip
     facilities = pd.DataFrame({"NPDES_ID": ["US0000001", "US0000002"], "GEOCODE_LATITUDE": [lat3(5) + 0.002] * 2,
                                "GEOCODE_LONGITUDE": [lon3(2)] * 2})  # fmt: skip
@@ -125,18 +137,23 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
         lines.loc["DischargePoints_v10.csv", "status"] == "used"
         and lines.loc["DischargePoints_v10.csv", "plants_linked"] == 3
     )
-    assert lines.loc["DischargePoints_2022.geojson", "status"].startswith("not downloaded")
+    assert lines.loc["DischargePoints_2022.geojson", "status"] == "not downloaded: ConnectTimeout: no answer"
     assert lines.loc["DischargePoints_v10.csv", "outfalls"] == 4  # the inactive one left out
     assert lines.loc["outfalls.zip", "plants_linked"] == 1 and lines.loc["wser.csv", "plants_linked"] == 1
+    assert lines.loc["outfalls.zip", "too_far"] == 1 and "002" not in set(plants["outfall"])  # the sign slip
+    assert lines.loc["hw.zip", "status"] == "used"
+    assert set(plants.loc[plants["source"] == "CA_WSER", "outfall"]) == {"Point of Entry"}
+    assert lines.loc["wser.csv", "outfalls"] == 2  # 4711's point of entry, 4712's final discharge point
+    assert "unknown" in set(summary.loc[summary["group"] == "water body type", "value"])  # Canada, US
     assert (tmp_path / "out" / "sources.csv").exists()
 
 
 @pytest.mark.real_atomic_output
 def test_canada_is_left_out_when_its_columns_are_not_found(tmp_path, caplog):
     cfg, rx = setup(tmp_path, radii=(0,))
-    pd.DataFrame({WSER_ID: ["4711"], "Latitude": [lat3(20)], "Longitude": [lon15(3)]}).to_csv(
+    pd.DataFrame({WSER_ID: ["4711"], "Latitude/ Latitude": [lat3(20)], "Longitude/ Longitude": [lon15(3)]}).to_csv(
         cfg["paths"]["wser"], index=False, encoding="cp1252"
-    )
+    )  # no point-type column
     plants, _, sources = dv.run(cfg, rx)
     assert "CA_WSER" not in set(plants["source"]) and "Canada left out" in caplog.text
     assert sources.set_index("truth").loc["CA_WSER", "status"].startswith("unreadable")
@@ -148,7 +165,7 @@ def test_a_region_whose_files_did_not_come_is_left_out_and_listed(tmp_path, capl
     os.remove(cfg["paths"]["echo_npdes"])
     plants, _, sources = dv.run(cfg, rx)
     assert "US_NPDES" not in set(plants["source"]) and {"UWWTD", "CA_WSER"} <= set(plants["source"])
-    assert sources.set_index("truth").loc["US_NPDES", "status"].startswith("not downloaded")
+    assert "not downloaded" in sources.set_index("truth").loc["US_NPDES", "status"]
     assert "US_NPDES left out of the validation" in caplog.text
 
 

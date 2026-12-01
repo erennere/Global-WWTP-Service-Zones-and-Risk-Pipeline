@@ -505,6 +505,8 @@ class DischargeValidation(Section):
     wser_id_column: str
     wser_lat_pattern: str
     wser_lon_pattern: str
+    wser_type_pattern: str
+    wser_point_types: list[str] = Field(min_length=1)
     wser_encoding: str
     echo_encoding: str
     echo_sic: str
@@ -517,6 +519,7 @@ class DischargeValidation(Section):
     us_match_m: PositiveFloat
     hydrowaste_encoding: str
     at_plant_m: NonNegativeFloat
+    max_outfall_km: PositiveFloat
     snap_m: PositiveFloat
     nearest_reach_max_m: PositiveFloat
     radii_km: list[NonNegativeFloat] = Field(min_length=1)

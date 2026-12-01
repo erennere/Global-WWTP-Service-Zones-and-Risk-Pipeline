@@ -50,6 +50,7 @@ file: used or why not, its outfalls, the plants linked to it); prints the summar
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import multiprocessing
 import os
@@ -99,6 +100,19 @@ def fetch(cfg):
         else:
             logger.info("%s: %s bytes", key, manifest[key]["bytes"])
     return {key: manifest[key] for key in keys}
+
+
+def not_downloaded(cfg, path):
+    """Why ``path`` (a file of ``sources``) is not there: its error in the fetch's manifest.json."""
+    name, manifest_path = os.path.basename(path), os.path.join(cfg["paths"]["validation_dir"], "manifest.json")
+    keys = [f"{source}/{name}" for source, entry in cfg["sources"].items() if name in entry["files"]]
+    record = {}
+    if keys and os.path.exists(manifest_path):
+        with open(manifest_path, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        record = manifest[keys[0]] if keys[0] in manifest else {}
+    reason = record["error"] if "error" in record else "not fetched yet (rule discharge_truth)"
+    return f"not downloaded: {reason}"[:400]
 
 
 def read_layer(path, cfg):
@@ -175,7 +189,7 @@ def load_uwwtd(cfg):
         points_path, plants_path = os.path.join(folder, points_name), os.path.join(folder, plants_name)
         line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "UWWTD", "input": points_name}
         if not os.path.exists(points_path):
-            line["status"] = "not downloaded (manifest.json of discharge_truth says why)"
+            line["status"] = not_downloaded(cfg, points_path)
         else:
             try:
                 part = uwwtd_pair(points_path, plants_path, cfg)
@@ -195,27 +209,50 @@ def load_uwwtd(cfg):
     return (pd.concat(parts, ignore_index=True) if parts else empty), lines
 
 
+def single_column(df, pattern):
+    found = [c for c in df.columns if re.search(pattern, c)]
+    return found[0] if len(found) == 1 else None
+
+
 def load_wser(cfg):
-    """Canada's WSER discharge points by facility ID, and its line for sources.csv; empty (columns logged) when
-    the file or the columns are missing."""
+    """Canada's WSER points by facility ID (per facility the points of the first type of ``wser_point_types`` it
+    has), and its line for sources.csv; empty (columns or types logged) when the file, a column or the types are
+    missing."""
     path = cfg["paths"]["wser"]
     line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "CA_WSER", "input": os.path.basename(path)}
     empty = pd.DataFrame(columns=[*TRUTH_COLUMNS, *REPORTED_PLANT, "input"])
     if not os.path.exists(path):
-        logger.warning("Canada left out: %s not there (discharge_truth)", path)
-        return empty, line | {"status": "not downloaded (manifest.json of discharge_truth says why)"}
+        logger.warning("Canada left out: %s not there", path)
+        return empty, line | {"status": not_downloaded(cfg, path)}
     df = pd.read_csv(path, dtype=str, encoding=cfg["wser_encoding"])
-    lat = [c for c in df.columns if re.search(cfg["wser_lat_pattern"], c)]
-    lon = [c for c in df.columns if re.search(cfg["wser_lon_pattern"], c)]
-    if len(lat) != 1 or len(lon) != 1 or cfg["wser_id_column"] not in df.columns:
-        logger.warning("Canada left out: no single discharge-point latitude / longitude column in %s; columns: %s",
+    df.columns = [c.strip() for c in df.columns]
+    lat, lon = single_column(df, cfg["wser_lat_pattern"]), single_column(df, cfg["wser_lon_pattern"])
+    kind = single_column(df, cfg["wser_type_pattern"])
+    if lat is None or lon is None or kind is None or cfg["wser_id_column"] not in df.columns:
+        logger.warning("Canada left out: no single latitude / longitude / point-type column in %s; columns: %s",
                        path, list(df.columns))  # fmt: skip
-        return empty, line | {"status": f"unreadable: no single discharge-point column; columns {list(df.columns)}"}
-    out = pd.DataFrame({"source": "CA_WSER", "key": df[cfg["wser_id_column"]].str.strip(), "outfall": None,
-                        "lon": pd.to_numeric(df[lon[0]], errors="coerce"),
-                        "lat": pd.to_numeric(df[lat[0]], errors="coerce"), "kind": None})  # fmt: skip
-    out = out.dropna(subset=["key", "lon", "lat"]).drop_duplicates(["key", "lon", "lat"])
-    logger.info("Canada: %d discharge points of %d facilities (%s, %s)", len(out), out["key"].nunique(), lat[0], lon[0])
+        return empty, line | {
+            "status": f"unreadable: no single latitude / longitude / type column; columns {list(df.columns)}"
+        }
+    types = df[kind].fillna("").str.strip()
+    logger.info("Canada: point types %s", types.value_counts().to_dict())
+    rank = pd.Series(np.nan, index=df.index)
+    for i, pattern in reversed(list(enumerate(cfg["wser_point_types"]))):
+        rank[types.str.contains(pattern, regex=True)] = i
+    out = pd.DataFrame({"source": "CA_WSER", "key": df[cfg["wser_id_column"]].str.strip(), "outfall": types,
+                        "lon": pd.to_numeric(df[lon], errors="coerce"), "lat": pd.to_numeric(df[lat], errors="coerce"),
+                        "kind": None, "rank": rank})  # fmt: skip
+    out = out.dropna(subset=["key", "lon", "lat", "rank"])
+    out = out[out["rank"] == out.groupby("key")["rank"].transform("min")]
+    out = out.drop_duplicates(["key", "lon", "lat"])
+    if out.empty:
+        logger.warning("Canada left out: no point of the types %s; types found: %s", cfg["wser_point_types"],
+                       types.value_counts().to_dict())  # fmt: skip
+        return empty, line | {
+            "status": f"unreadable: no point of the configured types; types {types.value_counts().to_dict()}"
+        }
+    logger.info("Canada: %d points of %d facilities (%s)", len(out), out["key"].nunique(),
+                out["outfall"].value_counts().to_dict())  # fmt: skip
     line.update(status="used", outfalls=len(out), new_codes=out["key"].nunique())
     return out[TRUTH_COLUMNS].assign(plant_lon=np.nan, plant_lat=np.nan, input=line["input"]), line
 
@@ -264,10 +301,10 @@ def load_us(points, cfg):
     outfalls_zip, npdes_zip = cfg["paths"]["echo_outfalls"], cfg["paths"]["echo_npdes"]
     empty = pd.DataFrame(columns=["plant", *TRUTH_COLUMNS, *REPORTED_PLANT, "input"])
     line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "US_NPDES", "input": os.path.basename(outfalls_zip)}
-    absent = [os.path.basename(p) for p in (outfalls_zip, npdes_zip) if not os.path.exists(p)]
+    absent = [p for p in (outfalls_zip, npdes_zip) if not os.path.exists(p)]
     if absent:
-        logger.warning("United States left out: %s not there (discharge_truth)", absent)
-        return empty, line | {"status": f"not downloaded: {absent} (manifest.json of discharge_truth says why)"}
+        logger.warning("United States left out: %s not there", absent)
+        return empty, line | {"status": "; ".join(f"{os.path.basename(p)} {not_downloaded(cfg, p)}" for p in absent)}
     o = zip_csv(outfalls_zip, "NPDES_OUTFALLS_LAYER.csv", ["EXTERNAL_PERMIT_NMBR", "PERMIT_TYPE_CODE",
                 "PERMIT_STATUS_CODE", "SIC_CODES", "NAICS_CODES", "PERM_FEATURE_NMBR", "LATITUDE83", "LONGITUDE83",
                 "SUB_TYPE_DESC", "LATLONG_TYPE"], cfg)  # fmt: skip
@@ -380,13 +417,22 @@ def ours(points, cfg, radius_km):
 
 
 def hydrowaste(points, cfg):
-    """HydroWASTE's outfall of each plant's HydroWASTE record (none where the plant has none); None when the
-    HydroWASTE file is not there (the candidate is left out)."""
-    if not os.path.exists(cfg["paths"]["hydrowaste"]):
-        logger.warning("HydroWASTE left out: %s not there", cfg["paths"]["hydrowaste"])
-        return None
-    hw = pd.read_csv(cfg["paths"]["hydrowaste"], encoding=cfg["hydrowaste_encoding"],
-                     usecols=["WASTE_ID", "LAT_OUT", "LON_OUT", "HYRIV_ID", "COAST_10KM"])  # fmt: skip
+    """HydroWASTE's outfall of each plant's HydroWASTE record (none where the plant has none), from
+    ``paths.hydrowaste`` (its zip or the CSV), and its line for sources.csv; None (the candidate is left out) when
+    the file is not there."""
+    path = cfg["paths"]["hydrowaste"]
+    line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "HydroWASTE (a candidate)", "input": os.path.basename(path)}
+    if not os.path.exists(path):
+        logger.warning("HydroWASTE left out: %s not there", path)
+        return None, line | {"status": not_downloaded(cfg, path)}
+    columns = ["WASTE_ID", "LAT_OUT", "LON_OUT", "HYRIV_ID", "COAST_10KM"]
+    if path.lower().endswith(".zip"):
+        with zipfile.ZipFile(path) as zf:
+            member = [m for m in zf.namelist() if m.lower().endswith("hydrowaste_v10.csv")][0]
+            with zf.open(member) as fh:
+                hw = pd.read_csv(fh, encoding=cfg["hydrowaste_encoding"], usecols=columns)
+    else:
+        hw = pd.read_csv(path, encoding=cfg["hydrowaste_encoding"], usecols=columns)
     hw = hw.drop_duplicates("WASTE_ID").set_index("WASTE_ID")
     ids = dis.reach_ids(points["HW_WASTE_ID"].to_numpy())
     rows = hw.reindex(ids)
@@ -398,7 +444,7 @@ def hydrowaste(points, cfg):
         "type": np.where(~has, dis.NONE, np.where(coast, dis.SEA, dis.RIVER)).astype(object),
     }, index=points.index)  # fmt: skip
     out.loc[out["type"] == dis.SEA, "reach"] = pd.NA
-    return out
+    return out, line | {"status": "used", "outfalls": len(hw), "new_codes": int(has.sum())}
 
 
 def nearest(points, cfg):
@@ -456,7 +502,7 @@ def summarize(plants, cfg):
     factor = np.log10(float(cfg["flow_factor"]))
     hw = plants[(plants["candidate"] == "hydrowaste") & (plants["type"] != dis.NONE)]["plant"]
     groups = [("all", "all", plants), ("head to head with HydroWASTE", "all", plants[plants["plant"].isin(hw)])]
-    groups += [("water body type", k, g) for k, g in plants.groupby(plants["kind"].astype(str))]
+    groups += [("water body type", k, g) for k, g in plants.groupby(plants["kind"].fillna("unknown").astype(str))]
     groups += [("country", k, g) for k, g in plants.groupby(plants["ISO_2"].astype(str))]
     rows = []
     for group, value, df in groups:
@@ -481,6 +527,11 @@ def summarize(plants, cfg):
 # --------------------------------------------------------------------------- #
 # Run                                                                         #
 # --------------------------------------------------------------------------- #
+def write_sources(sources, out):
+    with atomic_output(os.path.join(out, "sources.csv")) as tmp:
+        sources.to_csv(tmp, index=False)
+
+
 def run(cfg, release_cfg):
     path, layer = release_cfg["paths"]["release_filepath"], release_cfg["layers"]["points"]
     points = gpd.read_file(path, layer=layer, engine="pyogrio",
@@ -496,13 +547,8 @@ def run(cfg, release_cfg):
     out = cfg["paths"]["output_dir"]
     os.makedirs(out, exist_ok=True)
     sources = pd.DataFrame(lines, columns=SOURCE_COLUMNS)
-    sources["plants_linked"] = sources["input"].map(truth.groupby("input")["plant"].nunique()).fillna(0).astype(int)
-    with atomic_output(os.path.join(out, "sources.csv")) as tmp:
-        sources.to_csv(tmp, index=False)
-    for name, part in sources.groupby("truth", sort=False):
-        if not part["plants_linked"].sum():
-            logger.warning("%s left out of the validation: no plant linked (%s)", name, "; ".join(part["status"]))
     if truth.empty:
+        write_sources(sources.assign(too_far=0, plants_linked=0), out)
         raise RuntimeError(f"no real outfall linked to a plant; see {out}/sources.csv")
     truth["plant"] = truth["plant"].astype(int)
     truth["WASTE_ID"] = points["WASTE_ID"].to_numpy()[truth["plant"].to_numpy()]
@@ -511,6 +557,16 @@ def run(cfg, release_cfg):
     truth["plant_m"] = GEOD.inv(
         plant_xy.x.to_numpy(), plant_xy.y.to_numpy(), truth["lon"].to_numpy(), truth["lat"].to_numpy()
     )[2]
+    far = truth["plant_m"] > float(cfg["max_outfall_km"]) * 1000  # a wrong coordinate, not an outfall
+    sources["too_far"] = sources["input"].map(truth[far].groupby("input").size()).fillna(0).astype(int)
+    truth = truth[~far].reset_index(drop=True)
+    sources["plants_linked"] = sources["input"].map(truth.groupby("input")["plant"].nunique()).fillna(0).astype(int)
+    for name, part in sources.groupby("truth", sort=False):
+        if not part["plants_linked"].sum():
+            logger.warning("%s left out of the validation: no plant linked (%s)", name, "; ".join(part["status"]))
+    if truth.empty:
+        write_sources(sources, out)
+        raise RuntimeError(f"no real outfall within max_outfall_km of its plant; see {out}/sources.csv")
     # at the plant: at our plant point, or at the plant's location as the source reports it
     for c in REPORTED_PLANT:
         truth[c] = pd.to_numeric(truth[c], errors="coerce")
@@ -522,9 +578,10 @@ def run(cfg, release_cfg):
     )[2]  # fmt: skip
     limit = float(cfg["at_plant_m"])
     truth["at_plant"] = (truth["plant_m"] <= limit) | (truth["reported_plant_m"] <= limit)
-    logger.info("real outfalls: %d of %d plants (%s); %d outfalls at the plant's own location",
-                truth["plant"].nunique(), len(points), truth.groupby("source")["plant"].nunique().to_dict(),
-                int(truth["at_plant"].sum()))  # fmt: skip
+    logger.info("real outfalls: %d of %d plants (%s); %d outfalls at the plant's own location, %d farther than "
+                "%g km left out", truth["plant"].nunique(), len(points),
+                truth.groupby("source")["plant"].nunique().to_dict(), int(truth["at_plant"].sum()), int(far.sum()),
+                cfg["max_outfall_km"])  # fmt: skip
     on_river = truth["kind"].isin([FRESHWATER, ESTUARY]) | truth["kind"].isna()
     snap = nearest_reaches(truth["lon"].where(on_river), truth["lat"].where(on_river), cfg["snap_m"], cfg)
     truth["true_reach"] = snap["reach"].to_numpy()
@@ -532,7 +589,9 @@ def run(cfg, release_cfg):
     subset = points.loc[np.unique(truth["plant"])]
     table = dis.reach_table(cfg["discharge"])
     found = [measure(f"radius_{r:g}km", ours(subset.geometry, cfg, r), truth, table, cfg) for r in cfg["radii_km"]]
-    hw = hydrowaste(subset, cfg)
+    hw, hw_line = hydrowaste(subset, cfg)
+    sources = pd.concat([sources, pd.DataFrame([hw_line | {"too_far": 0, "plants_linked": 0}])], ignore_index=True)
+    write_sources(sources, out)
     if hw is not None:
         found.append(measure("hydrowaste", hw, truth, table, cfg))
     found.append(measure("nearest_reach", nearest(subset, cfg), truth, table, cfg))

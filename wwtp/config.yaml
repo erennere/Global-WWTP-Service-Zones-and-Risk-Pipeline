@@ -1113,6 +1113,11 @@ discharge_validation:
       peek: false
       files:
         Resaeu-Wser-identification.csv: {kind: http, url: 'https://data-donnees.az.ec.gc.ca/api/file?path=%2Fsubstances%2Fplaninfrastruture%2Fwastewater-systems-effluent-regulations-reported-data%2FResaeu-Wser-identification.csv'}
+    hydrowaste:   # HydroWASTE v1.0 (figshare, CC BY 4.0): its outfall per plant, a candidate
+      required: false
+      peek: false
+      files:
+        HydroWASTE_v10.zip: {kind: http, url: 'https://figshare.com/ndownloader/files/31910714'}
     usa_epa_echo:   # EPA ECHO ICIS-NPDES (weekly): outfall coordinates per permit, the permit holders' locations
       required: false
       peek: false
@@ -1132,11 +1137,15 @@ discharge_validation:
     - [DischargePoints_2020.geojson, TreatmentPlants_2020.geojson]
     - [DischargePoints_v08.csv, UWWTPS_v08.csv]
   uwwtd_encoding: 'utf-8-sig'
-  # Canada WSER identification file (can_eccc_wser): facility ID and the discharge-point coordinates,
-  # found by these patterns in the column names (the columns are logged when they are not found)
+  # Canada WSER identification file (can_eccc_wser): one row per facility and point, its coordinates and its type
+  # (columns found by these patterns; logged when they are not found). Per facility, the points of the first type
+  # pattern it has: the point of entry (where the effluent enters the water), else the final discharge point
+  # (the sampling point after treatment); overflow points never. The types found are logged.
   wser_id_column: "Identification de l'installation/ Facility Identification"
-  wser_lat_pattern: '(?i)(rejet|discharge|effluent).*lat'
-  wser_lon_pattern: '(?i)(rejet|discharge|effluent).*lon'
+  wser_lat_pattern: '(?i)^latitude'
+  wser_lon_pattern: '(?i)^longitude'
+  wser_type_pattern: '(?i)type of point \(english\)'
+  wser_point_types: ['(?i)entry', '(?i)final discharge']
   wser_encoding: 'cp1252'
   # United States (usa_epa_echo)
   echo_encoding: 'latin-1'
@@ -1153,8 +1162,10 @@ discharge_validation:
   us_match_m: 1000
   hydrowaste_encoding: 'latin-1'
   # A reported outfall within this distance of our plant or of the plant's reported location is the plant's own
-  # location, not an outfall
+  # location, not an outfall; one farther than max_outfall_km from our plant is a wrong coordinate (a sign
+  # or digit slip; ECHO has outfalls thousands of km from their plant): left out, counted in sources.csv
   at_plant_m: 100
+  max_outfall_km: 25
   # A real outfall into freshwater or an estuary lies on the HydroRIVERS reach nearest to it within this distance
   snap_m: 1000
   # Baseline candidate: the HydroRIVERS reach nearest to the plant, within this distance
@@ -1170,7 +1181,7 @@ discharge_validation:
     wser: '{data_dir}/validation_data/outfalls/can_eccc_wser/Resaeu-Wser-identification.csv'
     echo_outfalls: '{data_dir}/validation_data/outfalls/usa_epa_echo/npdes_outfalls_layer.zip'
     echo_npdes: '{data_dir}/validation_data/outfalls/usa_epa_echo/npdes_downloads.zip'
-    hydrowaste: '{data_dir}/figures/fig1/match/data/HydroWASTE_v10.csv'
+    hydrowaste: '{data_dir}/validation_data/outfalls/hydrowaste/HydroWASTE_v10.zip'
     output_dir: '{data_dir}/release/discharge_validation'
 
 create_rasters:

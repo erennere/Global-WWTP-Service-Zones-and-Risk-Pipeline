@@ -75,6 +75,8 @@ Targets go before --config: it takes every word that follows it.
 The first time on outputs made by the old shell wrappers, `snakemake --touch`
 marks them as up to date instead of recomputing them.
 """
+import hashlib
+import json
 import os
 import sys
 
@@ -424,14 +426,18 @@ if "discharge_release" in ONCE:
 
 
 DV = wf.config("discharge_validation")["paths"]
+# The stamp names the list of sources: a changed list (a new file, a new URL) runs the download again by itself;
+# the files already there are kept. A failed file is tried again with `--forcerun discharge_truth`.
+TRUTH_STAMP = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(
+    wf.config("discharge_validation")["sources"], sort_keys=True).encode()).hexdigest()[:8])
 rule discharge_truth:
-    """The real outfalls (UWWTD, Canada WSER, US ECHO), downloaded (needs internet: local) into
+    """The real outfalls (UWWTD, Canada WSER, US ECHO) and HydroWASTE, downloaded (needs internet: local) into
     validation_data/outfalls. Every file is tried; a failed one is listed in its manifest.json and left out
-    (discharge_validation's sources.csv says so). Only the stamp is an output: a failed download must not take
-    the files that are already there with it.
+    (discharge_validation's sources.csv gives the error). Only the stamp is an output: a failed download must
+    not take the files that are already there with it.
     """
     localrule: True
-    output: touch(wf.stamp("discharge_truth"))
+    output: touch(TRUTH_STAMP)
     params: module="data_merge.discharge_validation", cli=["fetch"]
     log: wf.log("discharge_truth")
     shell: STAGE
@@ -440,7 +446,7 @@ rule discharge_truth:
 rule discharge_validation:
     """The release's discharge locations against real outfalls (UWWTD, Canada WSER, US ICIS-NPDES): our radii,
     HydroWASTE, the nearest reach. Runs again whenever the release file changes."""
-    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"], wf.stamp("discharge_truth")
+    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP
     output: [f"{DV['output_dir']}/{name}.csv" for name in ("summary", "plants", "sources")]
     params: module="data_merge.discharge_validation", cli=["run"]
     log: wf.log("discharge_validation")
