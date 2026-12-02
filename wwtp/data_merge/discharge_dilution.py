@@ -28,8 +28,8 @@ For every plant:
    directions, to the first cell with Q >= Q_min (flow_path), a lake or the sea (lake_or_coast), or an inland
    sink (sink), at most the path cap of the plant's size class (``size_breaks``, ``cap_km``); past the cap,
    the last cell (cap_reached: low dilution, not moved to a distant river).
-7. North of 60°N (river_flow ``merit_from_lat``): MERIT Hydro at 3 arc-seconds when its tiles are there
-   (``paths.merit_dir``; upstream areas in km²). Without them, and where the 3 arc-second data end: the same on
+7. North of 60°N (river_flow ``merit_from_lat``; blocks whose plants all lie north of it): MERIT Hydro at 3
+   arc-seconds when its tiles are there (``paths.merit_dir``; upstream areas in km²). Without them, and where the 3 arc-second data end: the same on
    the 15 arc-second grid, on which HydroRIVERS was drawn: a channel is a cell with a reach, its flow WaterGAP 3
    pinned on the reaches (watergap3) or its DIS_AV_CMS (hydrorivers).
 
@@ -342,7 +342,8 @@ def frame(lon, lat, cfg):
     rows = dis.reach_rows(table, rivers["HYRIV_ID"].to_numpy(dtype="int64"))
     rivers, rows = rivers[rows >= 0].reset_index(drop=True), rows[rows >= 0]
     lakes = pyogrio.read_dataframe(cfg["lakes"], bbox=bbox, columns=["Hylak_id"]) if cfg["lakes"] else None
-    return {"west": west, "south": south, "east": east, "north": north, "col15": col15, "row15": row15,
+    return {"west": west, "south": south, "east": east, "north": north, "lat_min": float(np.min(lat)),
+            "col15": col15, "row15": row15,
             "w15": w15, "h15": h15, "rivers": rivers, "rows": rows, "lakes": lakes,
             "q15": specific_discharge(w15, h15, west, north, rivers, rows),
             "dir15": grids[("dir", "15s")].read(col15, row15, w15, h15),
@@ -357,14 +358,14 @@ def lake_mask(lakes, shape, west, north, res):
 
 
 def grid_3s(fr, cfg):
-    """The 3 arc-second grid of the window (HydroSHEDS; MERIT Hydro north of ``merit_from_lat`` when its tiles
-    are there) with its flows; None where it has no data."""
+    """The 3 arc-second grid of the window (HydroSHEDS; MERIT Hydro when every point of the block lies north of
+    ``merit_from_lat`` and its tiles are there) with its flows; None where it has no data."""
     f = dis.FACTOR
     west, north, h15, w15 = fr["west"], fr["north"], fr["h15"], fr["w15"]
     shape = (h15 * f, w15 * f)
     ocean15 = np.repeat(np.repeat(fr["dir15"] == dis.NODATA_DIR, f, axis=0), f, axis=1)
     merit = (
-        _MERIT is not None and fr["north"] > float(cfg["river_flow"]["merit_from_lat"])
+        _MERIT is not None and fr["lat_min"] >= float(cfg["river_flow"]["merit_from_lat"])
         and _MERIT.covers(fr["west"], fr["south"], fr["east"], fr["north"])
     )  # fmt: skip
     if merit:

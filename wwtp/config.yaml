@@ -1148,9 +1148,10 @@ river_flow:
   max_rounds: 4
   # Flow at a point (validation): the cell with the largest upstream area within this many cells of the point
   snap_cells: 2
-  # North of this latitude (where HydroSHEDS has no 3 arc-second data) windows use MERIT Hydro (3 arc-seconds,
-  # Yamazaki et al. 2019, CC BY-NC 4.0 as registered by Eren) when its tiles are in paths.merit_dir (any
-  # subfolders; <tile>_dir.tif and <tile>_upa.tif); without them, the 15 arc-second grid as before
+  # Plants north of this latitude (where HydroSHEDS has no 3 arc-second data; blocks of block_deg) are traced on
+  # MERIT Hydro (3 arc-seconds, Yamazaki et al. 2019; CC BY-NC 4.0 as registered by Eren, 2 Dec 2026) when its
+  # tiles are in paths.merit_dir (any subfolders; <tile>_dir.tif and <tile>_upa.tif); without them, the 15
+  # arc-second grid as before. Further south HydroSHEDS stays (the WaterGAP 3 pins carry the water from the north)
   merit_from_lat: 60
   paths:
     data_dir: null
