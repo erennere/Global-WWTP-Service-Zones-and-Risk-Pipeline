@@ -61,7 +61,7 @@ These are the input data artifacts resolved from `config.yaml` that the reposito
 | `../data/cities.csv` | city-based Voronoi approach input | present |
 | `../data/hydrorivers.gpkg` | river assignment and downstream-risk calculations, discharge columns of the release (`discharge`, with its spatial index) | missing |
 | `../data/hydrosheds_v11/` | discharge columns of the release: HydroSHEDS v1.1 flow directions, accumulation, mask | downloaded by `snakemake hydrosheds` |
-| `../data/validation_data/outfalls/` | discharge validation: real outfalls (UWWTD Article 15 tables of reference years 2022 and 2024 from the EEA's GitHub repository eeadata/WISE.UWWTD.Public, Canada WSER, US ECHO ICIS-NPDES) and HydroWASTE, `manifest.json` | downloaded by `discharge_truth` (login node); the UWWTD and HydroWASTE zips are also in git (`git add -f`) |
+| `../data/validation_data/outfalls/` | discharge validation: real outfalls (UWWTD Article 15 tables of reference years 2022 and 2024 from the EEA's GitHub repository eeadata/WISE.UWWTD.Public, Canada WSER, US ECHO ICIS-NPDES), HydroWASTE and HydroLAKES (option 3), `manifest.json` | downloaded by `discharge_truth` (login node); the UWWTD and HydroWASTE zips are also in git (`git add -f`) |
 | `../data/extra_points/UWWTD_TreatmentPlants.gpkg` | EU validation reference | present |
 | `../data/boundaries/ne_110m_admin_0_countries.shp` (+ sidecars) | country overlays for figure scripts | present |
 

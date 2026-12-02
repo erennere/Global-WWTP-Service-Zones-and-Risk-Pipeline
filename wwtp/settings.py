@@ -492,6 +492,51 @@ class Discharge(Section):
         return self
 
 
+class TypeFactor(Strict):
+    municipal: PositiveFloat
+    industrial: PositiveFloat
+    heavy_industrial: PositiveFloat
+
+
+class DischargeDilution(Section):
+    """Option 3 of the discharge location: dilution-based outfalls (wwtp/data_merge/discharge_dilution.py)."""
+
+    size_column: str
+    category_column: str
+    heavy_categories: list[int]
+    industrial_categories: list[int]
+    type_factor: TypeFactor
+    hydrowaste_estimated_quality: PositiveInt
+    hydrowaste_encoding: str
+    per_capita_l_day_range: Annotated[list[PositiveFloat], Field(min_length=2, max_length=2)]
+    df_min: Annotated[float, Field(gt=1)]
+    min_upstream_km2: NonNegativeFloat
+    bank_km: NonNegativeFloat
+    footprint_area_column: str
+    heavy_km: NonNegativeFloat
+    heavy_q_m3s: NonNegativeFloat
+    size_breaks: list[PositiveFloat] = Field(min_length=1)
+    cap_km: list[PositiveFloat] = Field(min_length=2)
+    flow_source: Literal["hydrorivers", "watergap"]
+    watergap_q_path: str
+    watergap_area_path: str
+    min_lake_km2: NonNegativeFloat
+    block_deg: PositiveFloat
+    paths: Paths
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        if len(self.cap_km) != len(self.size_breaks) + 1:
+            raise ValueError("cap_km needs one cap more than size_breaks has breaks")
+        if self.size_breaks != sorted(self.size_breaks):
+            raise ValueError("size_breaks must be ascending")
+        if self.per_capita_l_day_range[0] > self.per_capita_l_day_range[1]:
+            raise ValueError("per_capita_l_day_range: low above high")
+        if self.flow_source == "watergap" and not (self.watergap_q_path and self.watergap_area_path):
+            raise ValueError("flow_source watergap needs watergap_q_path and watergap_area_path")
+        return self
+
+
 class UwwtdCall(Strict):
     """One UWWTD data call: its zip (a file of the sources) and the discharge-point and plant tables in it."""
 
@@ -1195,6 +1240,7 @@ SECTIONS: dict[str, type[Section]] = {
     "add_pop": AddPop,
     "release_export": ReleaseExport,
     "discharge": Discharge,
+    "discharge_dilution": DischargeDilution,
     "discharge_validation": DischargeValidation,
     "create_rasters": CreateRasters,
     "find_unserved_pop": FindUnservedPop,

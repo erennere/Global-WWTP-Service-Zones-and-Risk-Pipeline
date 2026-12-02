@@ -35,6 +35,11 @@ Candidates, each with a reach, a point and a type (river / sea / inland_sink / n
   (HW_WASTE_ID); sea where HydroWASTE puts it within 10 km of the coast (COAST_10KM, its infinite dilution).
 - ``nearest_reach``: the HydroRIVERS reach nearest to the plant (within ``nearest_reach_max_m``), at its point
   closest to the plant: what plain snapping gives.
+- ``mixed``: downhill decides sea or inland sink (``radius_0km``); a river: the nearest reach.
+- ``dilution``: option 3 (section discharge_dilution, wwtp/data_merge/discharge_dilution.py): where the river
+  dilutes the plant's effluent at least df_min times, within a path cap by plant size; its reach is the one
+  nearest to its outfall within ``snap_m`` (as for the real outfalls). plants.csv also holds each plant's option
+  3 code and dilution factor (dilution_code, dilution_df); summary.csv a group per code.
 
 Measures per plant and candidate, against the plant's outfall nearest to the candidate's point:
 ``dist_km`` (candidate point to the real outfall), ``type_ok`` (river for FW, sea for CW; ES and land not scored),
@@ -71,6 +76,7 @@ from ..pop_validation_scripts import national_data
 from ..starter import load_config
 from ..utils import atomic_output, configure_logging, default_cpu_workers, run_with_retry
 from . import discharge as dis
+from . import discharge_dilution as dil
 
 logger = logging.getLogger(__name__)
 GEOD = Geod(ellps="WGS84")
@@ -414,14 +420,9 @@ def hydrowaste(points, cfg):
     if not os.path.exists(path):
         logger.warning("HydroWASTE left out: %s not there", path)
         return None, line | {"status": not_downloaded(cfg, path)}
-    columns = ["WASTE_ID", "LAT_OUT", "LON_OUT", "HYRIV_ID", "COAST_10KM"]
-    if path.lower().endswith(".zip"):
-        with zipfile.ZipFile(path) as zf:
-            member = [m for m in zf.namelist() if m.lower().endswith("hydrowaste_v10.csv")][0]
-            with zf.open(member) as fh:
-                hw = pd.read_csv(fh, encoding=cfg["hydrowaste_encoding"], usecols=columns)
-    else:
-        hw = pd.read_csv(path, encoding=cfg["hydrowaste_encoding"], usecols=columns)
+    hw = dil.read_hydrowaste(
+        path, cfg["hydrowaste_encoding"], ["WASTE_ID", "LAT_OUT", "LON_OUT", "HYRIV_ID", "COAST_10KM"]
+    )
     hw = hw.drop_duplicates("WASTE_ID").set_index("WASTE_ID")
     ids = dis.reach_ids(points["HW_WASTE_ID"].to_numpy())
     rows = hw.reindex(ids)
@@ -434,6 +435,36 @@ def hydrowaste(points, cfg):
     }, index=points.index)  # fmt: skip
     out.loc[out["type"] == dis.SEA, "reach"] = pd.NA
     return out, line | {"status": "used", "outfalls": len(hw), "new_codes": int(has.sum())}
+
+
+def dilution(points, cfg):
+    """Option 3 (discharge_dilution): its outfall, the HydroRIVERS reach nearest to it within ``snap_m`` (none at
+    the sea), its type (a lake is fresh water: river); and the per-plant columns of option 3. Also the line of
+    HydroLAKES for sources.csv."""
+    dcfg = cfg["dilution"]
+    found = dil.assign_dilution(points, dcfg)
+    near = nearest_reaches(found["DIL_LON"].to_numpy(float), found["DIL_LAT"].to_numpy(float), cfg["snap_m"], cfg)
+    kind = found["DIL_WATER"].map({dil.RIVER: dis.RIVER, dil.LAKE: dis.RIVER, dil.SEA: dis.SEA,
+                                   dil.INLAND: dis.INLAND_SINK, dil.NONE: dis.NONE})  # fmt: skip
+    cand = pd.DataFrame({"reach": near["reach"].to_numpy(), "lon": found["DIL_LON"].to_numpy(float),
+                         "lat": found["DIL_LAT"].to_numpy(float), "type": kind.to_numpy(object)},
+                        index=points.index)  # fmt: skip
+    cand.loc[cand["type"] == dis.SEA, "reach"] = pd.NA
+    lakes = dcfg["paths"]["hydrolakes"]
+    line = dict.fromkeys(SOURCE_COLUMNS, 0) | {"truth": "HydroLAKES (option 3)",
+                                               "input": os.path.basename(dcfg["paths"]["hydrolakes_zip"])}  # fmt: skip
+    line["status"] = "used" if os.path.exists(lakes) else not_downloaded(cfg, dcfg["paths"]["hydrolakes_zip"])
+    line["outfalls"] = int((found["DIL_WATER"] == dil.LAKE).sum())
+    return cand, found, line
+
+
+def mixed(first, near):
+    """The mixed option: downhill decides sea or inland sink (``first``, radius 0); a river: the nearest reach."""
+    out = near.copy()
+    water = first["type"].isin([dis.SEA, dis.INLAND_SINK]).to_numpy()
+    for column in out.columns:
+        out[column] = out[column].where(~water, first[column])
+    return out
 
 
 def nearest(points, cfg):
@@ -487,12 +518,14 @@ def flows(reaches, table):
 
 
 def summarize(plants, cfg):
-    """Shares and medians per candidate and group (all, water body type, country, head to head with HydroWASTE)."""
+    """Shares and medians per candidate and group (all, head to head with HydroWASTE, water body type, country,
+    option 3's code of the plant)."""
     factor = np.log10(float(cfg["flow_factor"]))
     hw = plants[(plants["candidate"] == "hydrowaste") & (plants["type"] != dis.NONE)]["plant"]
     groups = [("all", "all", plants), ("head to head with HydroWASTE", "all", plants[plants["plant"].isin(hw)])]
     groups += [("water body type", k, g) for k, g in plants.groupby(plants["kind"].fillna("unknown").astype(str))]
     groups += [("country", k, g) for k, g in plants.groupby(plants["ISO_2"].astype(str))]
+    groups += [("option 3 code", k, g) for k, g in plants.groupby(plants["dilution_code"].astype(str))]
     rows = []
     for group, value, df in groups:
         for name, d in df.groupby("candidate", sort=False):
@@ -523,8 +556,10 @@ def write_sources(sources, out):
 
 def run(cfg, release_cfg):
     path, layer = release_cfg["paths"]["release_filepath"], release_cfg["layers"]["points"]
+    dcfg = cfg["dilution"]
     points = gpd.read_file(path, layer=layer, engine="pyogrio",
-                           columns=["WASTE_ID", "ISO_2", "uwwCode", "SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID"])  # fmt: skip
+                           columns=["WASTE_ID", "ISO_2", "uwwCode", "SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID",
+                                    dcfg["size_column"], dcfg["category_column"], dcfg["footprint_area_column"]])  # fmt: skip
     points = points.to_crs(4326)
     uwwtd, lines = load_uwwtd(cfg)
     wser, line = load_wser(cfg)
@@ -577,14 +612,24 @@ def run(cfg, release_cfg):
 
     subset = points.loc[np.unique(truth["plant"])]
     table = dis.reach_table(cfg["discharge"])
-    found = [measure(f"radius_{r:g}km", ours(subset.geometry, cfg, r), truth, table, cfg) for r in cfg["radii_km"]]
+    radii = {r: ours(subset.geometry, cfg, r) for r in cfg["radii_km"]}
+    found = [measure(f"radius_{r:g}km", cand, truth, table, cfg) for r, cand in radii.items()]
     hw, hw_line = hydrowaste(subset, cfg)
-    sources = pd.concat([sources, pd.DataFrame([hw_line | {"too_far": 0, "plants_linked": 0}])], ignore_index=True)
-    write_sources(sources, out)
     if hw is not None:
         found.append(measure("hydrowaste", hw, truth, table, cfg))
-    found.append(measure("nearest_reach", nearest(subset, cfg), truth, table, cfg))
+    near = nearest(subset, cfg)
+    found.append(measure("nearest_reach", near, truth, table, cfg))
+    found.append(
+        measure("mixed", mixed(radii[0] if 0 in radii else ours(subset.geometry, cfg, 0), near), truth, table, cfg)
+    )
+    option3, option3_columns, lakes_line = dilution(subset, cfg)
+    found.append(measure("dilution", option3, truth, table, cfg))
+    extra = pd.DataFrame([hw_line, lakes_line]).assign(too_far=0, plants_linked=0)
+    sources = pd.concat([sources, extra], ignore_index=True)
+    write_sources(sources, out)
     plants = pd.concat(found, ignore_index=True)
+    plants["dilution_code"] = plants["plant"].map(option3_columns["DIL_CODE"])
+    plants["dilution_df"] = plants["plant"].map(option3_columns["DIL_DF"])
     summary = summarize(plants, cfg)
     with atomic_output(os.path.join(out, "plants.csv")) as tmp:
         plants.to_csv(tmp, index=False)
@@ -597,6 +642,9 @@ def run(cfg, release_cfg):
             )
         print(
             f"\n== water body type\n{summary[summary['group'] == 'water body type'].drop(columns='group').to_string(index=False)}"
+        )
+        print(
+            f"\n== option 3 code\n{summary[summary['group'] == 'option 3 code'].drop(columns='group').to_string(index=False)}"
         )
         print(f"\n== sources\n{sources.to_string(index=False)}")
     print(f"\nwritten: {out}/plants.csv, {out}/summary.csv, {out}/sources.csv")
@@ -612,6 +660,7 @@ def main():
         fetch(cfg)
         return
     cfg["discharge"] = load_config(script_name="discharge")
+    cfg["dilution"] = load_config(script_name="discharge_dilution") | {"discharge": cfg["discharge"]}
     run(cfg, load_config(script_name="release_export"))
 
 

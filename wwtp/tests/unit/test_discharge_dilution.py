@@ -1,0 +1,131 @@
+"""Option 3 of the discharge location (wwtp.data_merge.discharge_dilution), on the made-up world of test_discharge.
+
+Main river M (reach 2, 4,970 km² at 3 arc-seconds, 50 m³/s on 5,000 km²) runs south in column 42; tributary T
+(reach 5, 30 km², 0.5 m³/s on 50 km²) runs south in column 17, then east in row 27 into M. Specific discharge is
+0.01 m³/s per km² on both, so Q is 0.3 m³/s on T and 49.7 m³/s on M; other cells drain 0.04 km² (no channel).
+The 15 arc-second grid is land for half a degree around the world.
+"""
+
+import os
+import zipfile
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pyogrio
+import pytest
+from rasterio.transform import from_origin
+from shapely.geometry import Point, box
+
+from wwtp.data_merge import discharge as dis
+from wwtp.data_merge import discharge_dilution as dil
+from wwtp.starter import load_config
+
+from .test_discharge import NORTH, WEST, _tif, base_world, lat3, lon3, write_world
+
+pytestmark = pytest.mark.unit
+RATE = 200.0  # L per person and day in the made-up HydroWASTE
+
+
+def setup(tmp_path, d=None, lakes=(), **settings):
+    world = list(base_world())
+    if d is not None:
+        world[0] = d
+    dcfg = write_world(tmp_path, *world)
+    land_15s(dcfg)
+    cfg = load_config("discharge_dilution")
+    cfg.update(settings)
+    hw = tmp_path / "hw.zip"
+    with zipfile.ZipFile(hw, "w") as zf:  # Germany estimated at RATE L per person and day
+        zf.writestr("HydroWASTE_v10.csv", pd.DataFrame({"CNTRY_ISO": ["DEU", "DEU"], "POP_SERVED": [1000, 2000],
+                    "WASTE_DIS": [RATE, 2 * RATE], "QUAL_WASTE": [4, 4]}).to_csv(index=False))  # fmt: skip
+    cfg["paths"] = {**cfg["paths"], "hydrowaste": str(hw), "hydrolakes_zip": str(tmp_path / "lakes.zip"),
+                    "hydrolakes": str(tmp_path / "lakes.gpkg")}  # fmt: skip
+    if lakes:
+        shp = tmp_path / "shp"
+        shp.mkdir()
+        gdf = gpd.GeoDataFrame({"Hylak_id": range(1, len(lakes) + 1), "Lake_area": [a for _, a in lakes]},
+                               geometry=[g for g, _ in lakes], crs=4326)  # fmt: skip
+        pyogrio.write_dataframe(gdf, shp / "HydroLAKES_polys_v10.shp")
+        with zipfile.ZipFile(cfg["paths"]["hydrolakes_zip"], "w") as zf:
+            for f in os.listdir(shp):
+                zf.write(shp / f, f"HydroLAKES_polys_v10_shp/{f}")
+    cfg["discharge"] = dcfg
+    return cfg
+
+
+def land_15s(dcfg, margin=120):
+    """The 15 arc-second grid as land for ``margin`` cells (0.5 degrees) around the world: there, no 3 arc-second
+    data is not the sea."""
+    n15 = 12 + 2 * margin
+    t15 = from_origin(WEST - margin * dis.RES_15S, NORTH + margin * dis.RES_15S, dis.RES_15S, dis.RES_15S)
+    _tif(dis.raster_path(dcfg, "glo", "dir", "15s"), np.full((n15, n15), 1, np.uint8), t15, 255)
+    _tif(dis.raster_path(dcfg, "glo", "msk", "15s"), np.ones((n15, n15), np.uint8), t15, 255)
+
+
+def plants(*rows):
+    """(row, col, people, category, tank m²) per plant, in Germany."""
+    return gpd.GeoDataFrame({"ISO_2": ["DE"] * len(rows), "2024_zonal_sum": [r[2] for r in rows],
+                             "category_number": [r[3] for r in rows], "total_area": [r[4] for r in rows]},
+                            geometry=[Point(lon3(r[1]), lat3(r[0])) for r in rows], crs=4326)  # fmt: skip
+
+
+def test_small_plants_stop_at_the_creek_large_ones_go_on_to_the_river(tmp_path):
+    cfg = setup(tmp_path)
+    out = dil.assign_dilution(plants((10, 2, 1000, 5, 0), (10, 3, 500_000, 5, 0), (10, 14, 1000, 5, 0)), cfg)
+    small, large, bank = out.iloc[0], out.iloc[1], out.iloc[2]
+    w = 1000 * RATE / 1000 / 86400
+    assert small["DIL_W"] == pytest.approx(w) and small["DIL_QMIN"] == pytest.approx(4 * w)
+    # 15 cells east to T (1.34 km, more than bank_km): the path, and T's 0.3 m³/s dilutes it enough
+    assert (small["DIL_CODE"], small["DIL_WATER"], small["DIL_GRID"]) == (dil.FLOW, dil.RIVER, "3s")
+    assert (small["DIL_LON"], small["DIL_LAT"]) == pytest.approx((lon3(17), lat3(10)))
+    assert small["DIL_PATH_KM"] == pytest.approx(15 * 0.0927 * np.cos(np.radians(lat3(10))), rel=0.01)
+    assert small["DIL_Q"] == pytest.approx(0.3, rel=0.01) and small["DIL_DF"] == pytest.approx((0.3 + w) / w, rel=0.01)
+    # 500,000 people need 4.6 m³/s: past T, along it into M
+    assert large["DIL_CODE"] == dil.FLOW and large["DIL_LON"] == pytest.approx(lon3(42))
+    assert large["DIL_Q"] == pytest.approx(49.7, rel=0.01) and large["DIL_DF"] > 5
+    # three cells from T: its bank
+    assert bank["DIL_CODE"] == dil.BANK and bank["DIL_PATH_KM"] == pytest.approx(3 * 0.0596, rel=0.02)
+
+
+def test_the_cap_keeps_a_small_plant_on_its_creek_with_low_dilution(tmp_path):
+    cfg = setup(tmp_path, df_min=1000)  # 1,500 people would need 3.5 m³/s; the cap of the class is 2 km
+    row = dil.assign_dilution(plants((10, 2, 1500, 5, 0)), cfg).iloc[0]
+    assert row["DIL_CODE"] == dil.CAP and row["DIL_PATH_KM"] <= 2.0 and row["DIL_LON"] == pytest.approx(lon3(17))
+    assert row["DIL_DF"] < 1000
+
+
+def test_heavy_industry_goes_to_the_large_river_lakes_and_the_sea(tmp_path):
+    lake = box(lon3(48) - dis.RES_3S / 2, lat3(45), lon3(50) + dis.RES_3S / 2, lat3(40))  # 3 x 6 cells east of M
+    small = box(lon3(53), lat3(30), lon3(54), lat3(29))  # below min_lake_km2
+    cfg = setup(tmp_path, lakes=[(lake, 1.5), (small, 0.01)])
+    out = dil.assign_dilution(plants((10, 30, 1000, 4, 0), (10, 30, 1000, 5, 0), (42, 59, 1000, 5, 0),
+                                     (57, 42, 20_000_000, 5, 0)), cfg)  # fmt: skip
+    heavy, municipal, lake_plant, coast = out.iloc[0], out.iloc[1], out.iloc[2], out.iloc[3]
+    assert (heavy["DIL_CODE"], heavy["DIL_WATER"]) == (dil.HEAVY, dil.RIVER) and heavy["DIL_Q"] > 10
+    assert municipal["DIL_CODE"] == dil.FLOW and municipal["DIL_LON"] == pytest.approx(lon3(42))  # downhill to M
+    # 9 cells west of the lake (0.54 km): downhill into it; no flow, no dilution factor there
+    assert (lake_plant["DIL_CODE"], lake_plant["DIL_WATER"]) == (dil.LAKE_COAST, dil.LAKE)
+    assert np.isnan(lake_plant["DIL_Q"]) and np.isnan(lake_plant["DIL_DF"])
+    assert pyogrio.read_info(cfg["paths"]["hydrolakes"])["features"] == 1  # the small lake left out
+    # 20 million people: M (49.7 m³/s) is too small, its mouth (row 59) two cells away is the sea
+    assert (coast["DIL_CODE"], coast["DIL_WATER"]) == (dil.BANK, dil.SEA)
+
+
+def test_north_of_the_3_arc_second_data_the_15_arc_second_grid(tmp_path):
+    d = np.full((60, 60), 255, np.uint8)  # no 3 arc-second data: the 15 arc-second land, everything east
+    cfg = setup(tmp_path, d=d)
+    out = dil.assign_dilution(plants((10, 2, 1000, 5, 0), (10, 30, 500_000, 5, 0)), cfg)
+    creek, river = out.iloc[0], out.iloc[1]
+    assert creek["DIL_GRID"] == "15s" and creek["DIL_CODE"] in (dil.FLOW, dil.BANK)
+    assert creek["DIL_Q"] == pytest.approx(0.5)  # T's own discharge at 15 arc-seconds
+    assert river["DIL_GRID"] == "15s" and river["DIL_Q"] == pytest.approx(50.0)  # M
+
+
+def test_rates_and_size_classes(tmp_path):
+    cfg = setup(tmp_path, per_capita_l_day_range=[50, 150])
+    rates = dil.per_capita_rates(cfg)
+    assert rates["DE"] == 150 and rates[None] == 150  # clipped
+    inputs = dil.plant_inputs(plants((0, 0, 1999, 5, 0), (0, 0, 2000, 4, 314.159), (0, 0, np.nan, 2, 0)), cfg)
+    assert inputs["cap"].tolist() == [2.0, 5.0, 2.0] and inputs["heavy"].tolist() == [False, True, False]
+    assert inputs["foot_km"].iloc[1] == pytest.approx(0.01) and inputs["w"].iloc[2] == 0.0

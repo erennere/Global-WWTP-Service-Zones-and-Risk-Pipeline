@@ -16,6 +16,7 @@ from wwtp.data_merge import discharge_validation as dv
 from wwtp.starter import load_config
 
 from .test_discharge import base_world, lat3, lat15, lon3, lon15, write_world
+from .test_discharge_dilution import land_15s
 
 pytestmark = pytest.mark.unit
 WSER_ID = "Identification de l'installation/ Facility Identification"
@@ -30,6 +31,10 @@ def setup(tmp_path, radii=(0, 1, 10)):
                     "echo_npdes": str(tmp_path / "echo" / "npdes.zip"), "hydrowaste": str(tmp_path / "hw.zip"),
                     "output_dir": str(tmp_path / "out")}  # fmt: skip
     cfg["discharge"] = dcfg
+    land_15s(dcfg)
+    cfg["dilution"] = load_config("discharge_dilution") | {"discharge": dcfg}
+    cfg["dilution"]["paths"] = {**cfg["dilution"]["paths"], "hydrowaste": cfg["paths"]["hydrowaste"],
+                                "hydrolakes_zip": str(tmp_path / "lakes.zip"), "hydrolakes": str(tmp_path / "lakes.gpkg")}  # fmt: skip
     plants = [  # cell (row, col), uwwCode, SOURCE_DS, SOURCE_ID, HW_WASTE_ID
         ((10, 2), "DE1", "UWW", "DE1", "7.0"),  # creek -> T
         ((40, 44), "DE2", "UWW", "DE2", None),  # -> M
@@ -41,7 +46,8 @@ def setup(tmp_path, radii=(0, 1, 10)):
     pts = [Point(lon3(c), lat3(r)) for (r, c), *_ in plants]
     release = gpd.GeoDataFrame({"WASTE_ID": range(len(plants)), "ISO_2": ["DE", "DE", "DE", "CA", "DE", "US"],
                                 "uwwCode": [p[1] for p in plants], "SOURCE_DS": [p[2] for p in plants],
-                                "SOURCE_ID": [p[3] for p in plants], "HW_WASTE_ID": [p[4] for p in plants]},
+                                "SOURCE_ID": [p[3] for p in plants], "HW_WASTE_ID": [p[4] for p in plants],
+                                "2024_zonal_sum": 5000.0, "category_number": 5, "total_area": 0.0},
                                geometry=pts, crs=4326)  # fmt: skip
     rx = load_config("release_export")
     rx["paths"] = {**rx["paths"], "release_filepath": str(tmp_path / "release.gpkg")}
@@ -68,7 +74,8 @@ def setup(tmp_path, radii=(0, 1, 10)):
         cfg["paths"]["wser"], index=False, encoding="cp1252")  # fmt: skip
     with zipfile.ZipFile(cfg["paths"]["hydrowaste"], "w") as zf:  # HydroWASTE as downloaded: the CSV in a zip
         zf.writestr("HydroWASTE_v10/HydroWASTE_v10.csv", pd.DataFrame(
-            {"WASTE_ID": [7], "LAT_OUT": [lat15(5)], "LON_OUT": [lon15(8)], "HYRIV_ID": [2], "COAST_10KM": [0]}
+            {"WASTE_ID": [7], "LAT_OUT": [lat15(5)], "LON_OUT": [lon15(8)], "HYRIV_ID": [2], "COAST_10KM": [0],
+             "CNTRY_ISO": ["DEU"], "POP_SERVED": [1000], "WASTE_DIS": [200.0], "QUAL_WASTE": [4]}
         ).to_csv(index=False))  # fmt: skip
     # the fetch's manifest: why the 2024 call is not there
     with open(os.path.join(cfg["paths"]["validation_dir"], "manifest.json"), "w") as fh:
@@ -111,7 +118,13 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
     cfg, rx = setup(tmp_path)
     plants, summary, sources = dv.run(cfg, rx)
     by = plants.set_index(["candidate", "WASTE_ID"])
-    assert set(plants["candidate"]) == {"radius_0km", "radius_1km", "radius_10km", "hydrowaste", "nearest_reach"}
+    assert set(plants["candidate"]) == {"radius_0km", "radius_1km", "radius_10km", "hydrowaste", "nearest_reach",
+                                        "mixed", "dilution"}  # fmt: skip
+    # option 3: 5,000 people need 0.05 m³/s, T has 0.3: DE1's outfall on T, as the real one; the plant's code kept
+    assert (
+        by.loc[("dilution", 0), "relation"] == "same reach" and by.loc[("dilution", 0), "dilution_code"] == "flow_path"
+    )
+    assert by.loc[("mixed", 0), "relation"] == "same reach"  # the nearest reach (T), not the sea
     assert 4 not in plants["WASTE_ID"].tolist()  # no real outfall: not measured
     # United States: linked through the permit holder's location; only its external outfall with feature coordinates
     us = plants[(plants["candidate"] == "radius_0km") & (plants["WASTE_ID"] == 5)]
@@ -148,6 +161,10 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
     assert lines.loc["outfalls.zip", "plants_linked"] == 1 and lines.loc["wser.csv", "plants_linked"] == 1
     assert lines.loc["outfalls.zip", "too_far"] == 1 and "002" not in set(plants["outfall"])  # the sign slip
     assert lines.loc["hw.zip", "status"] == "used"
+    assert lines.loc["lakes.zip", "status"].startswith(
+        "not downloaded"
+    )  # option 3 ran without lakes
+    assert "flow_path" in set(summary.loc[summary["group"] == "option 3 code", "value"])
     assert set(plants.loc[plants["source"] == "CA_WSER", "outfall"]) == {"Point of Entry"}
     assert lines.loc["wser.csv", "outfalls"] == 2  # 4711's point of entry, 4712's final discharge point
     assert "unknown" in set(summary.loc[summary["group"] == "water body type", "value"])  # Canada, US
