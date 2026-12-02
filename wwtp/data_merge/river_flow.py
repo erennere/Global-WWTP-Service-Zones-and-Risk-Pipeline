@@ -468,15 +468,16 @@ def fill_gains(gain, local_r5, local_c5):
     return np.where(np.isnan(out), window[None, :], out)
 
 
-def flow_window(dirs, upa, west, north, res, wg, fallback, open_sources, cfg):
+def flow_window(dirs, upa, west, north, res, wg, fallback, open_sources, cfg, pin_q=None):
     """Monthly flows on a window of the network: dict ``mean``, ``low`` (m³/s; low NaN outside WaterGAP 3),
-    ``flag`` (FLAGS) per cell, and ``pins`` (counts: in the window, kept, dropped for a loss, dropped for a high
-    gain, open).
+    ``flag`` (FLAGS) per cell, ``pins`` (counts: in the window, kept, dropped for a loss, dropped for a high
+    gain, open) and the kept pins (``pin_cells`` flat cells, ``pin_mean``, ``pin_low``).
 
     dirs: flow directions (ESRI D8, 0 leaves the land, 255 no data); upa: upstream area (km²; 0 where not known)
     for choosing the pins; west, north: the window's corner; res: cell size (degrees); wg: load_watergap's cells
     (None: none); fallback: m³/s per km² for cells outside WaterGAP 3 (None: 0); open_sources: cells next to land
-    without data (None: none).
+    without data (None: none); pin_q: the pins' flow from another source (m³/s per cell, the same in every
+    month; None: WaterGAP 3's), the same pins (flow_comparison's check of the method on WaterGAP 2.2).
     """
     height, width = dirs.shape
     n = height * width
@@ -490,7 +491,8 @@ def flow_window(dirs, upa, west, north, res, wg, fallback, open_sources, cfg):
         shape = (height, width)
         return {"mean": np.where(valid, other, np.nan).reshape(shape).astype("float32"),
                 "low": np.full(shape, np.nan, "float32"), "flag": np.full(shape, HYDRORIVERS, "uint8"),
-                "pins": stats}  # fmt: skip
+                "pins": stats, "pin_cells": np.zeros(0, np.int64), "pin_mean": np.zeros(0),
+                "pin_low": np.zeros(0)}  # fmt: skip
     ds = downstream(dirs)
     order = levels(ds, valid)
     area = np.repeat(cell_areas(north, res, height), width).astype("float64")
@@ -509,7 +511,10 @@ def flow_window(dirs, upa, west, north, res, wg, fallback, open_sources, cfg):
     pins, pin_wg = choose_pins(valid, ds, upa.ravel(), wg_cell, r5, c5, width, full, float(cfg["min_anchor_km2"]))
     gain = np.full((local.size, MONTHS), np.nan)
     if pins.size:
-        q_pin = wg["q"][pin_wg].astype("float64")
+        if pin_q is None:
+            q_pin = wg["q"][pin_wg].astype("float64")
+        else:
+            q_pin = np.repeat(np.nan_to_num(pin_q.ravel()[pins]).astype("float64")[:, None], MONTHS, axis=1)
         stats["pins"] = int(pins.size)
         kept = np.ones(pins.size, bool)
         r_max = float(cfg["max_runoff_mm_year"]) / 1000 * 1e6 / SECONDS_PER_YEAR  # m³/s per km²
@@ -556,7 +561,8 @@ def flow_window(dirs, upa, west, north, res, wg, fallback, open_sources, cfg):
     low = np.where(valid & inside, months.min(axis=1), np.nan)
     shape = (height, width)
     return {"mean": mean.reshape(shape).astype("float32"), "low": low.reshape(shape).astype("float32"),
-            "flag": flag.reshape(shape), "pins": stats}  # fmt: skip
+            "flag": flag.reshape(shape), "pins": stats, "pin_cells": pins.astype(np.int64),
+            "pin_mean": pin_q.mean(axis=1), "pin_low": pin_q.min(axis=1)}  # fmt: skip
 
 
 def pin_summary(stats):

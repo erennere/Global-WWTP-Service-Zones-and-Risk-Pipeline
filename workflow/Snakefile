@@ -131,6 +131,8 @@ TARGETS = {
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
     "discharge_truth": "real outfalls (UWWTD, Canada, US) downloaded (login node), for discharge_validation",
     "hydrography90m": "3 arc-second tiles north of 60°N around the release's plants there (login node), for option 3",
+    "riveratlas": "RiverATLAS downloaded (login node), for flow_comparison",
+    "flow_comparison": "WaterGAP 2.2 (HydroRIVERS / RiverATLAS) against WaterGAP 3 on every river, after discharge_validation",
     "discharge_validation": "the release's discharge locations against real outfalls (UWWTD, Canada, US)",
     "fill_missing_population": "population for the rows of the existing population layers that have none (no raster before), in place",
     "national_data": "reference data downloaded (login node), national registers described",
@@ -473,6 +475,35 @@ rule discharge_validation:
     log: wf.log("discharge_validation")
     threads: threads("discharge_validation")
     resources: **res("discharge_validation")
+    shell: STAGE
+
+
+# WaterGAP 2.2 (HydroRIVERS, RiverATLAS) against WaterGAP 3 (river_flow) on every river in WaterGAP 3's area.
+# RiverATLAS is downloaded on the login node; a failed download leaves the comparison without WaterGAP 2.2's
+# lowest month (logged), so only the stamp is an output.
+FC = wf.config("flow_comparison")["paths"]
+FC_OUT = [FC["output_dir"] + "/" + name
+          for name in ("flow_comparison.csv", "flow_comparison_plants.csv", "flow_comparison_reaches.gpkg")]
+rule riveratlas:
+    """RiverATLAS v1.0 (WaterGAP 2.2's mean and lowest month per HydroRIVERS reach), downloaded (needs internet:
+    local)."""
+    localrule: True
+    output: touch(wf.stamp("riveratlas"))
+    params: module="data_merge.flow_comparison", cli=["fetch"]
+    log: wf.log("riveratlas")
+    shell: STAGE
+
+
+rule flow_comparison:
+    """WaterGAP 3 at 90 m against WaterGAP 2.2 at every reach's pour point, at the pins (models only) and our
+    method fed with WaterGAP 2.2; plants' dilution with either model (from discharge_validation's plants.csv)."""
+    input: wf.stamp("hydrosheds"), DIS["rivers"], WATERGAP3, wf.stamp("hydrography90m"), wf.stamp("riveratlas"),
+           FC["validation_plants"]
+    output: FC_OUT
+    params: module="data_merge.flow_comparison", cli=["run"]
+    log: wf.log("flow_comparison")
+    threads: threads("flow_comparison")
+    resources: **res("flow_comparison")
     shell: STAGE
 
 

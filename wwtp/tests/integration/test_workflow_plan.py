@@ -124,6 +124,19 @@ def test_snakemake_alone_runs_nothing(work):
             {"discharge_truth", "discharge_validation", "hydrography90m", "hydrosheds", "release_export"},
             SWEEP | FIGURES | {"national_data_fetch"},
         ),
+        (  # WaterGAP 2.2 against 3: after the validation (its plants.csv), RiverATLAS downloaded on the login node
+            "flow_comparison",
+            {
+                "discharge_truth",
+                "discharge_validation",
+                "flow_comparison",
+                "hydrography90m",
+                "hydrosheds",
+                "release_export",
+                "riveratlas",
+            },
+            SWEEP | FIGURES | {"national_data_fetch"},
+        ),
     ],
 )
 def test_each_target_plans_only_its_part(work, target, wanted, unwanted):
@@ -225,3 +238,23 @@ def test_the_validation_reruns_alone_for_the_watergap3_flows(work):
     result, jobs = _plan(work, "discharge_validation", "--rerun-triggers", "mtime")
     assert result.returncode == 0, result.stderr[-2000:]
     assert jobs == {"hydrography90m", "discharge_validation"}
+
+
+def test_the_flow_comparison_runs_alone_after_the_validation(work):
+    """The cluster's state after the validation run of 2 Dec: its inputs and outputs exist. The comparison and
+    the RiverATLAS download run, nothing else."""
+    import hashlib
+    import json
+
+    rx = wf.config("release_export", wf.release_variant())
+    sources = wf.config("discharge_validation")["sources"]
+    truth = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:8])
+    out = wf.config("discharge_validation")["paths"]["output_dir"]
+    for path in [rx["paths"]["release_filepath"], wf.stamp("hydrosheds"), wf.stamp("hydrography90m"), truth] + [
+        f"{out}/{name}.csv" for name in ("summary", "plants", "sources", "flows")
+    ]:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+    result, jobs = _plan(work, "flow_comparison", "--rerun-triggers", "mtime")
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert jobs == {"riveratlas", "flow_comparison"}

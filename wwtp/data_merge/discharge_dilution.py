@@ -162,13 +162,15 @@ def lakes_file(cfg):
 # --------------------------------------------------------------------------- #
 # Specific discharge                                                          #
 # --------------------------------------------------------------------------- #
-def specific_discharge(w15, h15, west, north, rivers, rows):
-    """q (m³/s per km²) of the nearest HydroRIVERS reach on the window's 15 arc-second grid."""
+def specific_discharge(w15, h15, west, north, rivers, rows, values=None):
+    """q (m³/s per km²) of the nearest HydroRIVERS reach on the window's 15 arc-second grid: its DIS_AV_CMS, or
+    ``values`` (by reach table row), over its UPLAND_SKM."""
     table = _REACHES
     if not len(rows):
         return np.full((h15, w15), np.nan)
+    flow = table["dis"][rows] if values is None else values[rows]
     with np.errstate(divide="ignore", invalid="ignore"):
-        q_reach = np.where(table["end"][rows] > 0, table["dis"][rows] / table["end"][rows], np.nan)
+        q_reach = np.where(table["end"][rows] > 0, flow / table["end"][rows], np.nan)
     order = np.argsort(table["end"][rows], kind="stable")  # larger reaches last: they win shared cells
     burnt = rasterize(((rivers.geometry.iloc[k], k + 1) for k in order), out_shape=(h15, w15),
                       transform=from_origin(west, north, dis.RES_15S, dis.RES_15S), fill=0, dtype="int32")  # fmt: skip
@@ -322,13 +324,13 @@ def block(lon, lat, inputs, cfg):
 
 
 def flows(dirs, upa, west, north, res, fallback, open_sources, cfg):
-    """Mean flow, lowest month (NaN: not known) and flag per cell: WaterGAP 3 pinned on the window
-    (river_flow), or HydroRIVERS (``fallback`` m³/s per km² x upstream area)."""
+    """Mean flow, lowest month (NaN: not known), flag per cell and the window's engine output (None without it):
+    WaterGAP 3 pinned on the window (river_flow), or HydroRIVERS (``fallback`` m³/s per km² x upstream area)."""
     if cfg["flow_source"] == WATERGAP3:
         out = rf.flow_window(dirs, upa, west, north, res, _WG, fallback, open_sources, cfg["river_flow"])
-        return out["mean"], out["low"], out["flag"], [out["pins"]]
+        return out["mean"], out["low"], out["flag"], out
     mean = (fallback * upa).astype("float32")
-    return mean, np.full(dirs.shape, np.nan, "float32"), np.full(dirs.shape, rf.HYDRORIVERS, "uint8"), []
+    return mean, np.full(dirs.shape, np.nan, "float32"), np.full(dirs.shape, rf.HYDRORIVERS, "uint8"), None
 
 
 def frame(lon, lat, cfg):
@@ -395,11 +397,12 @@ def grid_3s(fr, cfg):
     water[lake_mask(fr["lakes"], shape, west, north, dis.RES_3S)] = W_LAKE
     fallback = np.repeat(np.repeat(fr["q15"], f, axis=0), f, axis=1).astype("float32")
     near_missing = ndimage.binary_dilation(missing, np.ones((3, 3), bool)) & (dirs3 != dis.NODATA_DIR)
-    q, low, flag, pins = flows(dirs3, upa, west, north, dis.RES_3S, fallback, near_missing, cfg)
+    q, low, flag, engine = flows(dirs3, upa, west, north, dis.RES_3S, fallback, near_missing, cfg)
     return {"name": name, "res": dis.RES_3S, "dirs": dirs3, "msk": msk3, "upa": upa, "q": q, "low": low,
             "flag": flag, "water": water, "channel": upa >= float(cfg["min_upstream_km2"]),
-            "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_3S, "pins": pins,
-            "snap_upa": upa, "hydrorivers": fallback * upa}  # fmt: skip
+            "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_3S, "pins": [engine["pins"]] if engine else [],
+            "engine": engine, "fallback": fallback, "open_sources": near_missing, "snap_upa": upa,
+            "hydrorivers": fallback * upa}  # fmt: skip
 
 
 def grid_15s(fr, cfg):
@@ -422,7 +425,8 @@ def grid_15s(fr, cfg):
     upa15 = np.where(on, table["end"][rows][pick] if len(rows) else 0.0, 0.0)
     reach_q = np.where(on, table["dis"][rows][pick] if len(rows) else 0.0, 0.0)
     if cfg["flow_source"] == WATERGAP3:
-        q, low, flag, pins = flows(fr["dir15"], upa15, west, north, dis.RES_15S, fr["q15"], None, cfg)
+        q, low, flag, engine = flows(fr["dir15"], upa15, west, north, dis.RES_15S, fr["q15"], None, cfg)
+        pins = [engine["pins"]]
     else:
         q, low, flag, pins = reach_q, np.full(shape, np.nan), np.full(shape, rf.HYDRORIVERS, "uint8"), []
     return {"name": "15s", "res": dis.RES_15S, "dirs": fr["dir15"], "msk": fr["msk15"], "upa": None, "q": q,

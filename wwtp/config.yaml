@@ -1176,6 +1176,33 @@ river_flow:
     watergap3: '{data_dir}/watergap3/wastewater_contribution.nc'
     north_dir: '{data_dir}/north_90m'
 
+# WaterGAP 2.2 against WaterGAP 3 on every river in WaterGAP 3's area (wwtp/data_merge/flow_comparison.py, rule
+# flow_comparison after discharge_validation; Eren, 2 Dec 2026). WaterGAP 2.2 as the HydroSHEDS team downscaled
+# it: HydroRIVERS DIS_AV_CMS and RiverATLAS dis_m3_pmn (1971-2000, natural); WaterGAP 3: river_flow at 90 m.
+# Three comparisons: product (our flows at every reach's pour point), models (WaterGAP 3's own cell value at
+# every pin against HydroRIVERS on the same cell), method (our pins fed with WaterGAP 2.2 against HydroRIVERS).
+flow_comparison:
+  # RiverATLAS v1.0, shapefile (hydrosheds.org/products/hydroatlas, 2.55 GB): tried in this order (login node)
+  riveratlas_urls: ['https://figshare.com/ndownloader/files/20087486',
+                    'https://data.hydrosheds.org/file/hydroatlas/RiverATLAS_Data_v10_shp.zip']
+  user_agent: 'Mozilla/5.0 (compatible; wwtp-flow-comparison/1.0)'
+  connect_timeout_seconds: 30
+  request_timeout_seconds: 1800
+  # River size classes (DIS_AV_CMS, m³/s) and aridity classes (RiverATLAS ari_ix_cav: global aridity index x 100;
+  # UNEP: < 20 arid, 20-50 semi-arid, 50-65 dry sub-humid, >= 65 humid)
+  size_breaks: [1, 10, 100]
+  aridity_breaks: [20, 50, 65]
+  # Plants: share with a dilution factor below this at their real outfalls, with either model
+  df_threshold: 5
+  block_deg: 1
+  country_boundary_column: null
+  paths:
+    data_dir: null
+    overture: null
+    riveratlas_zip: '{data_dir}/riveratlas/RiverATLAS_Data_v10_shp.zip'
+    validation_plants: '{data_dir}/release/discharge_validation/plants.csv'
+    output_dir: '{data_dir}/release/discharge_validation'
+
 # The discharge locations against real, reported outfalls (wwtp/data_merge/discharge_validation.py, rule
 # discharge_validation, run again whenever the release file changes; Eren, 30 Nov 2026): our method at several
 # larger-river radii, HydroWASTE's outfall and the nearest reach, measured against the UWWTD discharge points
@@ -2335,6 +2362,7 @@ workflow:
     hydrosheds: {threads: 4, mem_mb: 16384, runtime: 1440}
     discharge_release: {threads: 16, mem_mb: 65536, runtime: 240}
     discharge_validation: {threads: 16, mem_mb: 65536, runtime: 480}
+    flow_comparison: {threads: 32, mem_mb: 131072, runtime: 720}
     create_rasters: {threads: 16, mem_mb: 196608, runtime: 2880}
     find_unserved_pop: {threads: 8, mem_mb: 131072, runtime: 2880}  # whole islands as WKT (India alone: 0.56 GB)
     assign_rivers_to_basin: {threads: 16, mem_mb: 65536, runtime: 2880}
