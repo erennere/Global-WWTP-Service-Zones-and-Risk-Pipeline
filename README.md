@@ -309,7 +309,7 @@ The pipeline relies on input data artifacts. Without these files or their config
 | `data/hydrosheds_v11/` | discharge columns of the release: HydroSHEDS v1.1 flow directions, accumulation, mask | downloaded by `snakemake hydrosheds` |
 | `data/validation_data/outfalls/` | discharge validation: real outfalls (UWWTD Article 15 tables of reference years 2022 and 2024 from the EEA's GitHub repository eeadata/WISE.UWWTD.Public, Canada WSER, US ECHO ICIS-NPDES), HydroWASTE and HydroLAKES (option 3), `manifest.json` | downloaded by `discharge_truth` (login node); the UWWTD and HydroWASTE zips are also in git (`git add -f`) |
 | `data/watergap3/wastewater_contribution.nc` | river flow (option 3, discharge validation): the WaterGAP 3 team's monthly discharge at 5 arc-minutes (Europe, 2015-2024; section `river_flow`) | copied to the cluster by hand (not downloadable; not in git) |
-| `data/merit_hydro/` | north of 60°N: MERIT Hydro tiles (`<tile>_dir.tif`, `<tile>_upa.tif`, any subfolders; CC BY-NC 4.0, registration) | downloaded by hand from MERIT Hydro's page; without them the 15 arc-second grid |
+| `data/north_90m/` | north of 60°N (option 3, river flow): Hydrography90m tiles (3 arc-seconds, from the MERIT Hydro DEM; CC BY-NC 4.0) around the release's plants there, `manifest.json`; MERIT Hydro tiles put here by hand are read too | downloaded by `hydrography90m` (login node) |
 | `data/extra_points/UWWTD_TreatmentPlants.gpkg` | EU validation comparison | present |
 | `data/boundaries/ne_110m_admin_0_countries.shp` (+ sidecars) | figures and country overlays | present |
 

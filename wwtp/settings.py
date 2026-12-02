@@ -533,6 +533,16 @@ class DischargeDilution(Section):
         return self
 
 
+class Hydrography90m(Strict):
+    """Where the Hydrography90m tiles north of 60°N are downloaded from (river_flow.download)."""
+
+    url: str
+    tile_list_url: str
+    user_agent: str
+    connect_timeout_seconds: PositiveInt
+    request_timeout_seconds: PositiveInt
+
+
 class RiverFlow(Section):
     """River flow from WaterGAP 3 pinned on the HydroSHEDS network (wwtp/data_merge/river_flow.py)."""
 
@@ -544,12 +554,16 @@ class RiverFlow(Section):
     max_runoff_mm_year: PositiveFloat
     max_rounds: PositiveInt
     snap_cells: NonNegativeInt
-    merit_from_lat: Annotated[float, Field(ge=-90, le=90)]
+    north_from_lat: Annotated[float, Field(ge=-90, le=90)]
+    north_window_deg: PositiveFloat
+    hydrography90m: Hydrography90m
     paths: Paths
 
     @model_validator(mode="after")
     def _consistent(self):
-        missing = {"watergap3", "merit_dir"} - set(self.paths)
+        if "{folder}" not in self.hydrography90m.url or "{file}" not in self.hydrography90m.url:
+            raise ValueError("hydrography90m.url must hold {folder} and {file}")
+        missing = {"watergap3", "north_dir"} - set(self.paths)
         if missing:
             raise ValueError(f"paths needs {sorted(missing)}")
         return self

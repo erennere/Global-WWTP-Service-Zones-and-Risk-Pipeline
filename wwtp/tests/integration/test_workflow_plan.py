@@ -121,7 +121,7 @@ def test_snakemake_alone_runs_nothing(work):
         ),
         (  # the real outfalls downloaded by a local rule of their own, not national_data's
             "discharge_validation",
-            {"discharge_truth", "discharge_validation", "hydrosheds", "release_export"},
+            {"discharge_truth", "discharge_validation", "hydrography90m", "hydrosheds", "release_export"},
             SWEEP | FIGURES | {"national_data_fetch"},
         ),
     ],
@@ -204,8 +204,8 @@ def test_annotation_context_then_overlay(work):
 
 def test_the_validation_reruns_alone_for_the_watergap3_flows(work):
     """The cluster's state: the validation ran before (its inputs and three outputs exist); then the WaterGAP 3
-    file is copied in by hand and the code asks for flows.csv. Under --rerun-triggers mtime the validation runs
-    again, and only it."""
+    file is copied in by hand and the code asks for flows.csv and the tiles north of 60°N. Under
+    --rerun-triggers mtime the download and the validation run, nothing else."""
     import hashlib
     import json
     import time
@@ -224,4 +224,4 @@ def test_the_validation_reruns_alone_for_the_watergap3_flows(work):
     os.utime(wf.config("river_flow")["paths"]["watergap3"])  # copied in after the last run
     result, jobs = _plan(work, "discharge_validation", "--rerun-triggers", "mtime")
     assert result.returncode == 0, result.stderr[-2000:]
-    assert jobs == {"discharge_validation"}
+    assert jobs == {"hydrography90m", "discharge_validation"}

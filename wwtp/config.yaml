@@ -1149,15 +1149,28 @@ river_flow:
   # Flow at a point (validation): the cell with the largest upstream area within this many cells of the point
   snap_cells: 2
   # Plants north of this latitude (where HydroSHEDS has no 3 arc-second data; blocks of block_deg) are traced on
-  # MERIT Hydro (3 arc-seconds, Yamazaki et al. 2019; CC BY-NC 4.0 as registered by Eren, 2 Dec 2026) when its
-  # tiles are in paths.merit_dir (any subfolders; <tile>_dir.tif and <tile>_upa.tif); without them, the 15
-  # arc-second grid as before. Further south HydroSHEDS stays (the WaterGAP 3 pins carry the water from the north)
-  merit_from_lat: 60
+  # 3 arc-second tiles in paths.north_dir (any subfolders) when they are there: Hydrography90m (Amatulli et al.
+  # 2022, from the MERIT Hydro DEM; CC BY-NC 4.0), downloaded by the rule hydrography90m (login node) for the
+  # release's plants north of it, or MERIT Hydro tiles (<tile>_dir.tif, <tile>_upa.tif) put there by hand (its
+  # download is behind a password page). Without tiles: the 15 arc-second grid. Further south HydroSHEDS stays (the
+  # WaterGAP 3 pins carry the water coming from the north).
+  north_from_lat: 60
+  # The download takes the tiles of the windows around those plants: this many degrees of latitude around each
+  # (option 3's cap and bank search plus halo_deg), widened in longitude by 1 / cos(latitude)
+  north_window_deg: 0.75
+  hydrography90m:
+    # The public share of Hydrography90m (hydrography.org download script, 2 Dec 2026); {folder}: direction_tiles20d
+    # or accumulation_tiles20d, {file}: direction_<tile>.tif / accumulation_<tile>.tif
+    url: 'https://public.igb-berlin.de/index.php/s/agciopgzXjWswF4/download?path=%2Fr.watershed%2F{folder}&files={file}'
+    tile_list_url: 'https://gitlab.com/selvaje74/hydrography.org/-/raw/main/images/hydrography90m/tiles20d/tile_list.txt'
+    user_agent: 'Mozilla/5.0 (compatible; wwtp-river-flow/1.0)'
+    connect_timeout_seconds: 30
+    request_timeout_seconds: 1800
   paths:
     data_dir: null
     # The WaterGAP 3 team's NetCDF (Europe, 2015-2024; Eren's export folder wastewater_contribution, 26 Nov 2026)
     watergap3: '{data_dir}/watergap3/wastewater_contribution.nc'
-    merit_dir: '{data_dir}/merit_hydro'
+    north_dir: '{data_dir}/north_90m'
 
 # The discharge locations against real, reported outfalls (wwtp/data_merge/discharge_validation.py, rule
 # discharge_validation, run again whenever the release file changes; Eren, 30 Nov 2026): our method at several

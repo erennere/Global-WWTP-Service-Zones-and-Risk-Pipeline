@@ -33,7 +33,7 @@ def setup(tmp_path, radii=(0, 1, 10)):
     cfg["discharge"] = dcfg
     land_15s(dcfg)
     rcfg = load_config("river_flow")
-    rcfg["paths"] = {**rcfg["paths"], "watergap3": str(tmp_path / "wg3.nc"), "merit_dir": str(tmp_path / "merit")}
+    rcfg["paths"] = {**rcfg["paths"], "watergap3": str(tmp_path / "wg3.nc"), "north_dir": str(tmp_path / "north")}
     cfg["dilution"] = load_config("discharge_dilution") | {"discharge": dcfg, "river_flow": rcfg,
                                                            "flow_source": "hydrorivers"}  # fmt: skip
     cfg["dilution"]["paths"] = {**cfg["dilution"]["paths"], "hydrowaste": cfg["paths"]["hydrowaste"],

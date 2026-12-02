@@ -25,6 +25,10 @@ arc-second one. No runoff, flow directions or upstream areas of WaterGAP 3 are n
    pin (open or not). Mean of the months, and the lowest month of that flow (the river's driest month, not the
    sum of the driest months of its tributaries).
 
+North of 60°N (no HydroSHEDS at 3 arc-seconds) option 3 reads 3 arc-second tiles (``NorthTiles``): Hydrography90m,
+downloaded for the release's plants there (``python -m wwtp.data_merge.river_flow download``, rule hydrography90m on
+the login node), or MERIT Hydro tiles put into ``paths.north_dir`` by hand.
+
 Outside WaterGAP 3 the caller's specific discharge (``fallback``, m³/s per km²: HydroRIVERS) times the cell's
 upstream area (``upa``), passed on downhill into WaterGAP 3's land; no low flow there. Flag per cell (``FLAGS``): watergap3, watergap3_open (water from land
 without a known gain upstream before the next pin: likely too low), hydrorivers. Every window stands alone (the
@@ -33,6 +37,8 @@ pins cut the river into pieces), so windows run in parallel and the whole world 
 
 from __future__ import annotations
 
+import argparse
+import json
 import logging
 import math
 import os
@@ -114,74 +120,234 @@ def cells_in_window(wg, north, west, res, height, width):
 
 
 # --------------------------------------------------------------------------- #
-# MERIT Hydro (north of 60°N)                                                 #
+# 3 arc-second grids north of 60°N: Hydrography90m (downloaded), MERIT Hydro   #
 # --------------------------------------------------------------------------- #
-# MERIT Hydro v1.0.1 (global-hydrodynamics.github.io/MERIT_Hydro): 5° tiles of 6000 x 6000 cells named by their
-# lower-left corner (n60e010_dir.tif); flow directions int8 with the ESRI codes (northeast 128 reads -128), 0 a
-# river mouth, -1 an inland depression, -9 the ocean; upstream area float32 in km², -9999 the ocean. As unsigned
-# bytes: ocean 247, depression 255.
-MERIT_OCEAN, MERIT_DEPRESSION, MERIT_MISSING = 247, 255, 250  # 250: no tile there (not a MERIT code)
+# Hydrography90m (Amatulli et al. 2022, ESSD 14: 4525; CC BY-NC 4.0; from the MERIT Hydro DEM, 85°N-60°S):
+# 20° tiles direction_<tile>.tif (GRASS r.watershed: 1 northeast, 2 north, ... counterclockwise ... 8 east;
+# negative: the water leaves the computed region, mostly into the sea) and accumulation_<tile>.tif (km²,
+# float32; negative where water may come from outside the region). Public download (``download``).
+# MERIT Hydro v1.0.1 (Yamazaki et al. 2019): 5° tiles <tile>_dir.tif (int8 ESRI codes, northeast 128 reads -128;
+# 0 river mouth, -1 inland depression, -9 ocean) and <tile>_upa.tif (km², float32, -9999 ocean); behind a
+# password page, so only used when its tiles have been put into the folder.
+GRASS_TO_ESRI = np.zeros(9, np.uint8)
+GRASS_TO_ESRI[1:] = [128, 64, 32, 16, 8, 4, 2, 1]
+MERIT_OCEAN, MERIT_DEPRESSION = 247, 255  # as unsigned bytes
+H90_TILE = re.compile(r"(direction|accumulation)_(h\d{2}v\d{2})\.tif")
 MERIT_TILE = re.compile(r"([ns]\d{2}[ew]\d{3})_(dir|upa)\.tif")
+NO_TILE = 254  # a cell of the window without a tile (internal; not a code of either grid)
 
 
-class Merit:
-    """The MERIT Hydro tiles under a folder (any subfolders): windows of the 3 arc-second grid from 180°W, 90°N as
-    HydroSHEDS codes. The files are opened once per process."""
+class NorthTiles:
+    """The 3 arc-second tiles (Hydrography90m, MERIT Hydro) under a folder (any subfolders): windows of the 3
+    arc-second grid from 180°W, 90°N in HydroSHEDS codes. Tiles are placed by their own georeferencing; the
+    files are opened once per process."""
 
     def __init__(self, folder):
-        self.tiles, self._open = {}, {}
+        pairs = {}
         if os.path.isdir(folder):
             for root, _, files in os.walk(folder):
                 for name in files:
-                    m = MERIT_TILE.fullmatch(name)
-                    if m:
-                        self.tiles[(m[1], m[2])] = os.path.join(root, name)
-        self.names = {name for name, layer in self.tiles if layer == "dir" and (name, "upa") in self.tiles}
+                    h, m = H90_TILE.fullmatch(name), MERIT_TILE.fullmatch(name)
+                    if h:
+                        pairs.setdefault(("hydrography90m", h[2]), {})[h[1]] = os.path.join(root, name)
+                    elif m:
+                        layer = {"dir": "direction", "upa": "accumulation"}[m[2]]
+                        pairs.setdefault(("merit", m[1]), {})[layer] = os.path.join(root, name)
+        self.tiles, self._open = [], {}
+        for (kind, name), files in sorted(pairs.items()):
+            if {"direction", "accumulation"} <= set(files):
+                with rasterio.open(files["direction"]) as src:
+                    if not math.isclose(src.transform.a, dis.RES_3S, rel_tol=1e-6):
+                        raise ValueError(f"{files['direction']}: cell size {src.transform.a}, expected 3 arc-seconds")
+                    b = src.bounds
+                self.tiles.append({"kind": kind, "name": name, "files": files,
+                                   "bounds": (b.left, b.bottom, b.right, b.top)})  # fmt: skip
+        self.kinds = sorted({t["kind"] for t in self.tiles})
 
-    @staticmethod
-    def tile(lat, lon):
-        b, a = 5 * math.floor(lat / 5), 5 * math.floor(lon / 5)
-        return f"{'n' if b >= 0 else 's'}{abs(b):02d}{'e' if a >= 0 else 'w'}{abs(a):03d}"
+    def __bool__(self):
+        return bool(self.tiles)
+
+    def overlapping(self, west, south, east, north):
+        return [t for t in self.tiles if t["bounds"][0] < east and t["bounds"][2] > west
+                and t["bounds"][1] < north and t["bounds"][3] > south]  # fmt: skip
 
     def covers(self, west, south, east, north):
-        """Whether a tile of the window's area is there (else the window is not MERIT's)."""
-        return any(self.tile(la, lo) in self.names for la in np.arange(5 * math.floor(south / 5), north, 5)
-                   for lo in np.arange(5 * math.floor(west / 5), east, 5))  # fmt: skip
+        """Whether a tile overlaps the window (else the window is not theirs)."""
+        return bool(self.overlapping(west, south, east, north))
 
-    def _read(self, layer, col0, row0, width, height, fill, dtype):
-        out = np.full((height, width), fill, dtype)
-        north, west = 90 - row0 * dis.RES_3S, col0 * dis.RES_3S - 180
-        south, east = north - height * dis.RES_3S, west + width * dis.RES_3S
-        for la in np.arange(5 * math.floor(south / 5), north, 5):
-            for lo in np.arange(5 * math.floor(west / 5), east, 5):
-                name = self.tile(la, lo)
-                if name not in self.names:
-                    continue
-                path = self.tiles[(name, layer)]
-                key = (os.getpid(), path)
-                if key not in self._open:
-                    self._open[key] = rasterio.open(path)
-                src = self._open[key]
-                fc, fr = round((src.transform.c + 180) / dis.RES_3S), round((90 - src.transform.f) / dis.RES_3S)
-                c0, c1 = max(col0, fc), min(col0 + width, fc + src.width)
-                r0, r1 = max(row0, fr), min(row0 + height, fr + src.height)
-                if c0 < c1 and r0 < r1:
-                    part = src.read(1, window=Window(c0 - fc, r0 - fr, c1 - c0, r1 - r0))
-                    out[r0 - row0 : r1 - row0, c0 - col0 : c1 - col0] = part.astype(dtype, copy=False)
-        return out
+    def _part(self, tile, layer, col0, row0, width, height):
+        path = tile["files"][layer]
+        key = (os.getpid(), path)
+        if key not in self._open:
+            self._open[key] = rasterio.open(path)
+        src = self._open[key]
+        fc, fr = round((src.transform.c + 180) / dis.RES_3S), round((90 - src.transform.f) / dis.RES_3S)
+        c0, c1 = max(col0, fc), min(col0 + width, fc + src.width)
+        r0, r1 = max(row0, fr), min(row0 + height, fr + src.height)
+        if c0 >= c1 or r0 >= r1:
+            return None
+        part = src.read(1, window=Window(c0 - fc, r0 - fr, c1 - c0, r1 - r0))
+        return part, src.nodata, (slice(r0 - row0, r1 - row0), slice(c0 - col0, c1 - col0))
 
     def read(self, col0, row0, width, height):
-        """Flow directions (HydroSHEDS codes: 0 leaves the land, 255 no data), land mask (3 an inland
-        depression), upstream area (km², 0 off the land), the sea, and land without a tile."""
-        raw = self._read("dir", col0, row0, width, height, -6, "int8").view(np.uint8)  # -6: 250, no tile
-        sea, missing = raw == MERIT_OCEAN, raw == MERIT_MISSING
-        dirs = raw.copy()
-        dirs[sea | missing] = dis.NODATA_DIR
-        dirs[raw == MERIT_DEPRESSION] = dis.OUTLET
-        msk = np.where(raw == MERIT_DEPRESSION, dis.MSK_INLAND_SINK, 1).astype(np.uint8)
-        upa = self._read("upa", col0, row0, width, height, 0, "float32")
-        upa[upa < 0] = 0
-        return dirs, msk, upa, sea, missing
+        """Flow directions (HydroSHEDS codes: 0 leaves the land, 255 no data), land mask (3 an inland sink),
+        upstream area (km², 0 off the land), the sea (no data of a tile), land without a tile, and the kind of
+        the tiles read."""
+        dirs = np.full((height, width), NO_TILE, np.uint8)
+        msk = np.ones((height, width), np.uint8)
+        upa = np.zeros((height, width), np.float32)
+        north, west = 90 - row0 * dis.RES_3S, col0 * dis.RES_3S - 180
+        south, east = north - height * dis.RES_3S, west + width * dis.RES_3S
+        tiles = self.overlapping(west, south, east, north)
+        for tile in tiles:
+            got = self._part(tile, "direction", col0, row0, width, height)
+            if got is None:
+                continue
+            part, nodata, at = got
+            empty = dirs[at] == NO_TILE
+            if tile["kind"] == "merit":
+                raw = part.astype(np.int8).view(np.uint8)
+                code = raw.copy()
+                code[raw == MERIT_OCEAN] = dis.NODATA_DIR
+                code[raw == MERIT_DEPRESSION] = dis.OUTLET
+                sink = raw == MERIT_DEPRESSION
+            else:
+                v = part.astype(np.int64)
+                off = (v == nodata) if nodata is not None else np.zeros(v.shape, bool)
+                a = np.abs(np.where(off, 0, v))
+                code = np.where(a <= 8, GRASS_TO_ESRI[np.minimum(a, 8)], 0).astype(np.uint8)
+                sink = ~off & (a == 0)  # no direction: the water stays (a depression)
+                code[sink] = dis.OUTLET
+                code[off] = dis.NODATA_DIR
+            dirs[at][empty] = code[empty]
+            msk[at][empty & sink] = dis.MSK_INLAND_SINK
+            got = self._part(tile, "accumulation", col0, row0, width, height)
+            if got is not None:
+                area, nodata, at2 = got
+                area = np.abs(np.nan_to_num(area.astype(np.float32), nan=0.0))
+                if nodata is not None:
+                    area[part_nodata(area, nodata)] = 0
+                upa[at2][empty] = area[empty]
+        missing = dirs == NO_TILE
+        sea = (dirs == dis.NODATA_DIR) & ~missing
+        dirs[missing] = dis.NODATA_DIR
+        upa[dirs == dis.NODATA_DIR] = 0
+        return dirs, msk, upa, sea, missing, "+".join(sorted({t["kind"] for t in tiles})) or "none"
+
+
+def part_nodata(values, nodata):
+    """Cells holding the no-data value (also -9999 for MERIT's ocean, which abs() turned positive)."""
+    return np.isclose(values, abs(float(nodata))) | np.isclose(values, float(nodata))
+
+
+# --------------------------------------------------------------------------- #
+# Hydrography90m download (rule hydrography90m, login node)                   #
+# --------------------------------------------------------------------------- #
+def h90_guess(tile):
+    """The extent a Hydrography90m tile ID most likely stands for (10° steps from 180°W and 85°N, 20° tiles):
+    only the order of the downloads depends on it; tiles are placed by their own georeferencing."""
+    h, v = int(tile[1:3]), int(tile[4:6])
+    west, north = -180 + 10 * h, 85 - 10 * v
+    return west, north - 20, west + 20, north
+
+
+def needed_windows(points, cfg):
+    """Windows (west, south, east, north) around the plants at or north of ``north_from_lat``: what option 3
+    reads around them (cap, bank, halo)."""
+    lat_min = float(cfg["north_from_lat"])
+    pts = points[points.y >= lat_min]
+    reach = float(cfg["north_window_deg"])
+    out = []
+    for x, y in zip(pts.x.to_numpy(), pts.y.to_numpy()):
+        dx = reach / max(math.cos(math.radians(min(abs(y) + reach, 89.0))), 1e-6)
+        out.append((x - dx, y - reach, x + dx, y + reach))
+    return out
+
+
+def download(cfg, release_cfg):
+    """The Hydrography90m tiles (direction, accumulation) that the plants north of ``north_from_lat`` need, into
+    ``paths.north_dir``/hydrography90m/. Tiles already there are kept; every failure is logged and listed in
+    manifest.json there (the plants then stay on the 15 arc-second grid); nothing stops the run."""
+    import geopandas as gpd
+
+    from ..utils import atomic_output, requests_session_with_retries
+
+    h = cfg["hydrography90m"]
+    folder = os.path.join(cfg["paths"]["north_dir"], "hydrography90m")
+    os.makedirs(folder, exist_ok=True)
+    manifest_path = os.path.join(folder, "manifest.json")
+    points = gpd.read_file(release_cfg["paths"]["release_filepath"], layer=release_cfg["layers"]["points"],
+                           columns=["WASTE_ID"], engine="pyogrio").geometry.to_crs(4326)  # fmt: skip
+    windows = needed_windows(points[points.notna() & ~points.is_empty], cfg)
+    manifest = {"windows": len(windows), "files": {}, "errors": {}}
+    if not windows:
+        logger.info("no plant north of %g°N: nothing to download", float(cfg["north_from_lat"]))
+    session = requests_session_with_retries()
+    session.headers.update({"User-Agent": h["user_agent"]})
+    timeout = (int(h["connect_timeout_seconds"]), int(h["request_timeout_seconds"]))
+
+    def get(layer, tile):
+        name = f"{layer}_{tile}.tif"
+        target = os.path.join(folder, name)
+        if os.path.exists(target) and os.path.getsize(target) > 0:
+            manifest["files"][name] = os.path.getsize(target)
+            return target
+        url = h["url"].format(folder=f"{layer}_tiles20d", file=name)
+        try:
+            with atomic_output(target) as tmp:
+                with session.get(url, timeout=timeout, stream=True) as response:
+                    response.raise_for_status()
+                    with open(tmp, "wb") as fh:
+                        for chunk in response.iter_content(chunk_size=1 << 22):
+                            fh.write(chunk)
+                with rasterio.open(tmp) as src:  # a page instead of a tile fails here
+                    if not math.isclose(src.transform.a, dis.RES_3S, rel_tol=1e-6):
+                        raise ValueError(f"cell size {src.transform.a}, expected 3 arc-seconds")
+            manifest["files"][name] = os.path.getsize(target)
+            logger.info("%s: %d MB", name, os.path.getsize(target) // 2**20)
+            return target
+        except Exception as err:
+            manifest["errors"][name] = f"{type(err).__name__}: {err}"[:500]
+            logger.warning("%s not downloaded: %s", name, manifest["errors"][name])
+            return None
+
+    def overlaps(bounds):
+        return [w for w in windows if bounds[0] < w[2] and bounds[2] > w[0] and bounds[1] < w[3] and bounds[3] > w[1]]
+
+    if windows:
+        try:
+            listing = session.get(h["tile_list_url"], timeout=timeout)
+            listing.raise_for_status()
+            tiles = re.findall(r"h\d{2}v\d{2}", listing.text)
+        except Exception as err:
+            manifest["errors"]["tile_list"] = f"{type(err).__name__}: {err}"[:500]
+            logger.warning("tile list not downloaded (%s): trying every tile ID", manifest["errors"]["tile_list"])
+            tiles = [f"h{x:02d}v{y:02d}" for y in range(0, 15, 2) for x in range(0, 37, 2)]
+        # the likely tiles first; stop once every window's plant lies in a downloaded tile
+        tiles = sorted(dict.fromkeys(tiles), key=lambda t: (not overlaps(h90_guess(t)), t))
+        centres = [((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in windows]
+        covered = np.zeros(len(windows), bool)
+        for tile in tiles:
+            if covered.all() and not overlaps(h90_guess(tile)):
+                break
+            path = get("direction", tile)
+            if path is None:
+                continue
+            with rasterio.open(path) as src:
+                b = src.bounds
+            bounds = (b.left, b.bottom, b.right, b.top)
+            manifest.setdefault("bounds", {})[tile] = bounds
+            if not overlaps(bounds):
+                continue
+            get("accumulation", tile)
+            for i, (x, y) in enumerate(centres):
+                covered[i] |= bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]
+        manifest["windows_covered"] = int(covered.sum())
+        logger.info("Hydrography90m: %d of %d plant windows north of %g°N in downloaded tiles", int(covered.sum()),
+                    len(windows), float(cfg["north_from_lat"]))  # fmt: skip
+    with atomic_output(manifest_path) as tmp, open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=1, sort_keys=True)
+    return manifest
 
 
 # --------------------------------------------------------------------------- #
@@ -397,3 +563,19 @@ def pin_summary(stats):
     """One line for the log from the pins counts of many windows."""
     total = pd.DataFrame(stats).sum() if len(stats) else pd.Series(dtype=float)
     return ", ".join(f"{k} {int(v)}" for k, v in total.items())
+
+
+def main():
+    parser = argparse.ArgumentParser(description="River flow: download the 3 arc-second tiles north of 60°N")
+    parser.add_argument("command", choices=["download"])
+    parser.parse_args()
+    from ..starter import load_config
+
+    download(load_config(script_name="river_flow"), load_config(script_name="release_export"))
+
+
+if __name__ == "__main__":
+    from ..utils import configure_logging
+
+    configure_logging()
+    main()

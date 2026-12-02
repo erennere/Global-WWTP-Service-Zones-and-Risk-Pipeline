@@ -130,6 +130,7 @@ TARGETS = {
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
     "discharge_truth": "real outfalls (UWWTD, Canada, US) downloaded (login node), for discharge_validation",
+    "hydrography90m": "3 arc-second tiles north of 60°N around the release's plants there (login node), for option 3",
     "discharge_validation": "the release's discharge locations against real outfalls (UWWTD, Canada, US)",
     "fill_missing_population": "population for the rows of the existing population layers that have none (no raster before), in place",
     "national_data": "reference data downloaded (login node), national registers described",
@@ -446,14 +447,27 @@ rule discharge_truth:
 
 
 # Option 3's river flow (section river_flow): the WaterGAP 3 team's NetCDF, copied to the cluster by hand (not
-# downloadable); MERIT Hydro tiles in river_flow.paths.merit_dir are used when they are there.
+# downloadable). North of 60°N the 3 arc-second Hydrography90m tiles of the release's plants there, downloaded on
+# the login node (a failed tile is logged in its manifest.json; those plants stay on the 15 arc-second grid).
 WATERGAP3 = ([wf.config("river_flow")["paths"]["watergap3"]]
              if wf.config("discharge_dilution")["flow_source"] == "watergap3" else [])
+rule hydrography90m:
+    """Hydrography90m flow directions and accumulation (3 arc-seconds) around the release's plants north of 60°N
+    (needs internet: local). Only the stamp is an output: tiles already there are kept."""
+    localrule: True
+    input: RX["paths"]["release_filepath"]
+    output: touch(wf.stamp("hydrography90m"))
+    params: module="data_merge.river_flow", cli=["download"]
+    log: wf.log("hydrography90m")
+    shell: STAGE
+
+
 rule discharge_validation:
     """The release's discharge locations against real outfalls (UWWTD, Canada WSER, US ICIS-NPDES): our radii,
     HydroWASTE, the nearest reach, option 3; river flow (WaterGAP 3 at 90 m) at the real outfalls and at every
     candidate. Runs again whenever the release file changes."""
-    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP, WATERGAP3
+    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP, WATERGAP3,
+           wf.stamp("hydrography90m")
     output: [f"{DV['output_dir']}/{name}.csv" for name in ("summary", "plants", "sources", "flows")]
     params: module="data_merge.discharge_validation", cli=["run"]
     log: wf.log("discharge_validation")

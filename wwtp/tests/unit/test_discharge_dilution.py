@@ -55,7 +55,7 @@ def setup(tmp_path, d=None, lakes=(), land=True, **settings):
                 zf.write(shp / f, f"HydroLAKES_polys_v10_shp/{f}")
     cfg["discharge"] = dcfg
     rcfg = load_config("river_flow")
-    rcfg["paths"] = {**rcfg["paths"], "watergap3": str(tmp_path / "watergap3.nc"), "merit_dir": str(tmp_path / "merit")}
+    rcfg["paths"] = {**rcfg["paths"], "watergap3": str(tmp_path / "watergap3.nc"), "north_dir": str(tmp_path / "north")}
     cfg["river_flow"] = rcfg
     return cfg
 
@@ -173,46 +173,129 @@ def test_watergap3_flow_is_pinned_where_the_river_leaves_the_cell(tmp_path):
 
 def test_land_without_data_around_makes_the_flow_open(tmp_path):
     cfg = setup(tmp_path, flow_source="watergap3")  # land at 15 arc-seconds around: water may come from it
-    cfg["river_flow"]["merit_from_lat"] = 49.0  # as north of 60°N: the 3 arc-second data end, the land does not
+    cfg["river_flow"]["north_from_lat"] = 49.0  # as north of 60°N: the 3 arc-second data end, the land does not
     watergap3_file(cfg["river_flow"]["paths"]["watergap3"], np.full(12, 0.2))
     row = dil.assign_dilution(plants((10, 2, 1000, 5, 0)), cfg).iloc[0]
     assert row["DIL_FLOW"] == "watergap3_open" and row["DIL_Q"] > 0  # the gain: HydroRIVERS' (none known)
 
 
-def merit_tile(folder, name, west, north, d, upa):
-    """A (small) MERIT Hydro tile: int8 flow directions, float32 upstream area (km²)."""
+def tile(folder, files, west, north, arrays):
+    """A (small) 3 arc-second tile: {file name: (array, dtype, nodata)}."""
     import rasterio
 
     folder.mkdir(parents=True, exist_ok=True)
     t = from_origin(west, north, dis.RES_3S, dis.RES_3S)
-    for layer, arr, dtype, nodata in (("dir", d, "int8", -9), ("upa", upa, "float32", -9999)):
-        with rasterio.open(folder / f"{name}_{layer}.tif", "w", driver="GTiff", width=arr.shape[1],
-                           height=arr.shape[0], count=1, dtype=dtype, crs="EPSG:4326", transform=t,
-                           nodata=nodata) as dst:  # fmt: skip
+    for name, (arr, dtype, nodata) in zip(files, arrays):
+        with rasterio.open(folder / name, "w", driver="GTiff", width=arr.shape[1], height=arr.shape[0], count=1,
+                           dtype=dtype, crs="EPSG:4326", transform=t, nodata=nodata) as dst:  # fmt: skip
             dst.write(arr.astype(dtype), 1)
+
+
+def window_of(north_edge, cols_west=1):
+    """col, row of the 3 arc-second grid one column west of 10°E, at ``north_edge``."""
+    return round(190 / dis.RES_3S) - cols_west, round((90 - north_edge) / dis.RES_3S)
 
 
 def test_merit_codes_become_hydrosheds_codes(tmp_path):
     d = np.array([[1, -128, 0], [-1, -9, 64]], np.int8)
     upa = np.array([[1.0, 2.0, 3.0], [4.0, -9999, 5.0]], np.float32)
-    merit_tile(tmp_path / "merit" / "dir_n60e000", "n60e010", 10.0, 60.0 + 2 * dis.RES_3S, d, upa)
-    m = rf.Merit(str(tmp_path / "merit"))
-    col, row = round(190 / dis.RES_3S), round((90 - 60 - 2 * dis.RES_3S) / dis.RES_3S)
-    dirs, msk, area, sea, missing = m.read(col - 1, row, 4, 2)  # one column west of the tile: no tile there
-    assert dirs.tolist() == [[255, 1, 128, 0], [255, 0, 255, 64]]
+    top = 60.0 + 2 * dis.RES_3S
+    tile(tmp_path / "north" / "dir_n60e000", ["n60e010_dir.tif", "n60e010_upa.tif"], 10.0, top,
+         [(d, "int8", -9), (upa, "float32", -9999)])  # fmt: skip
+    north = rf.NorthTiles(str(tmp_path / "north"))
+    dirs, msk, area, sea, missing, kind = north.read(*window_of(top), 4, 2)  # one column west: no tile there
+    assert kind == "merit" and dirs.tolist() == [[255, 1, 128, 0], [255, 0, 255, 64]]
     assert msk[1, 1] == dis.MSK_INLAND_SINK and sea.tolist() == [[False] * 4, [False, False, True, False]]
     assert missing[:, 0].all() and not missing[:, 1:].any() and area[1, 2] == 0 and area[0, 3] == 3.0
 
 
-def test_north_of_60_degrees_option_3_traces_on_merit(tmp_path):
+def test_hydrography90m_codes_become_hydrosheds_codes(tmp_path):
+    d = np.array([[1, 2, 8, -6], [0, -9999, 5, 3]], np.int16)  # NE, N, E, S leaving; none, sea, SW, NW
+    acc = np.array([[0.5, 1.0, 2.0, 3.0], [-4.0, -9999, 5.0, 6.0]], np.float32)
+    top = 61.0
+    tile(tmp_path / "north" / "hydrography90m", ["direction_h18v02.tif", "accumulation_h18v02.tif"], 10.0, top,
+         [(d, "int16", -9999), (acc, "float32", -9999)])  # fmt: skip
+    north = rf.NorthTiles(str(tmp_path / "north"))
+    dirs, msk, area, sea, missing, kind = north.read(*window_of(top, 0), 4, 2)
+    assert kind == "hydrography90m" and dirs.tolist() == [[128, 64, 1, 4], [0, 255, 8, 32]]
+    assert msk[1, 0] == dis.MSK_INLAND_SINK and sea[1, 1] and not missing.any()
+    assert area.tolist() == [[0.5, 1.0, 2.0, 3.0], [4.0, 0.0, 5.0, 6.0]]
+
+
+def test_north_of_60_degrees_option_3_traces_on_the_north_tiles(tmp_path):
     cfg = setup(tmp_path)
     d = np.full((40, 40), 4, np.int8)  # everything south to row 39, the coast (river mouths)
     d[39, :] = 0
     upa = np.tile(np.arange(1, 41, dtype=np.float32)[:, None] * 0.5, (1, 40))
-    merit_tile(tmp_path / "merit", "n60e010", 10.0, 60.5, d, upa)
+    tile(tmp_path / "north", ["n60e010_dir.tif", "n60e010_upa.tif"], 10.0, 60.5,
+         [(d, "int8", -9), (upa, "float32", -9999)])  # fmt: skip
     lat = 60.5 - 5.5 * dis.RES_3S
     pts = gpd.GeoDataFrame({"ISO_2": ["NO"], "2024_zonal_sum": [100], "category_number": [5], "total_area": [0]},
                            geometry=[Point(10.0 + 20.5 * dis.RES_3S, lat)], crs=4326)  # fmt: skip
     row = dil.assign_dilution(pts, cfg).iloc[0]
-    assert row["DIL_GRID"] == dil.MERIT and row["DIL_LON"] == pytest.approx(10.0 + 20.5 * dis.RES_3S)
+    assert row["DIL_GRID"] == "merit" and row["DIL_LON"] == pytest.approx(10.0 + 20.5 * dis.RES_3S)
     assert row["DIL_CODE"] in (dil.FLOW, dil.BANK, dil.LAKE_COAST, dil.CAP)
+
+
+def test_the_hydrography90m_download_takes_the_tiles_of_the_plants_north_of_60(tmp_path, monkeypatch):
+    import io
+
+    import rasterio
+
+    from wwtp import utils
+    from wwtp.starter import load_config
+
+    def tif_bytes(west, north):
+        buf = io.BytesIO()
+        with rasterio.MemoryFile() as mem:
+            with mem.open(driver="GTiff", width=4, height=4, count=1, dtype="int16", crs="EPSG:4326",
+                          transform=from_origin(west, north, dis.RES_3S, dis.RES_3S)) as dst:  # fmt: skip
+                dst.write(np.ones((1, 4, 4), np.int16))
+            buf.write(mem.read())
+        return buf.getvalue()
+
+    served = {"h20v02": tif_bytes(20.0, 65.0), "h00v00": tif_bytes(-180.0, 85.0)}  # the others: 404
+    asked = []
+
+    class Response:
+        def __init__(self, body, status=200):
+            self.body, self.status, self.text = body, status, body.decode("latin-1") if body else ""
+
+        def raise_for_status(self):
+            if self.status != 200:
+                raise RuntimeError(f"HTTP {self.status}")
+
+        def iter_content(self, chunk_size):
+            yield self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class Session:
+        headers = {}
+
+        def get(self, url, timeout, stream=False):
+            asked.append(url)
+            if url.endswith("tile_list.txt"):
+                return Response(b"h00v00\nh20v02\nh22v02\n")
+            tile_id = url.rsplit("_", 1)[1][:6]
+            return Response(served[tile_id]) if tile_id in served else Response(b"", 404)
+
+    monkeypatch.setattr(utils, "requests_session_with_retries", lambda: Session())
+    cfg = load_config("river_flow")
+    cfg["paths"] = {**cfg["paths"], "north_dir": str(tmp_path / "north")}
+    rx = load_config("release_export")
+    rx["paths"] = {**rx["paths"], "release_filepath": str(tmp_path / "release.gpkg")}
+    plant = Point(20.0 + 1.5 * dis.RES_3S, 65.0 - 1.5 * dis.RES_3S)  # inside the (small) made-up tile h20v02
+    gpd.GeoDataFrame({"WASTE_ID": [1, 2]}, geometry=[plant, Point(10.0, 50.0)], crs=4326).to_file(
+        rx["paths"]["release_filepath"], layer=rx["layers"]["points"], driver="GPKG"
+    )
+    manifest = rf.download(cfg, rx)
+    files = sorted(os.listdir(tmp_path / "north" / "hydrography90m"))
+    # the plant at 65°N lies in h20v02 (likely 20-40°E, 45-65°N): its two layers; nothing for the one at 50°N
+    assert files == ["accumulation_h20v02.tif", "direction_h20v02.tif", "manifest.json"]
+    assert manifest["windows"] == 1 and manifest["windows_covered"] == 1
+    assert not any("h00v00" in u for u in asked)  # far away: never fetched once the plant was covered
