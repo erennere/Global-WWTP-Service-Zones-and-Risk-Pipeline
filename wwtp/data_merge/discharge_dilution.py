@@ -398,7 +398,8 @@ def grid_3s(fr, cfg):
     q, low, flag, pins = flows(dirs3, upa, west, north, dis.RES_3S, fallback, near_missing, cfg)
     return {"name": name, "res": dis.RES_3S, "dirs": dirs3, "msk": msk3, "upa": upa, "q": q, "low": low,
             "flag": flag, "water": water, "channel": upa >= float(cfg["min_upstream_km2"]),
-            "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_3S, "pins": pins}  # fmt: skip
+            "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_3S, "pins": pins,
+            "snap_upa": upa, "hydrorivers": fallback * upa}  # fmt: skip
 
 
 def grid_15s(fr, cfg):
@@ -418,15 +419,16 @@ def grid_15s(fr, cfg):
     water15[fr["dir15"] == dis.NODATA_DIR] = W_SEA
     water15[(fr["dir15"] == dis.OUTLET) & (fr["msk15"] != dis.MSK_INLAND_SINK)] = W_SEA
     water15[lake_mask(fr["lakes"], shape, west, north, dis.RES_15S)] = W_LAKE
+    upa15 = np.where(on, table["end"][rows][pick] if len(rows) else 0.0, 0.0)
+    reach_q = np.where(on, table["dis"][rows][pick] if len(rows) else 0.0, 0.0)
     if cfg["flow_source"] == WATERGAP3:
-        upa15 = np.where(on, table["end"][rows][pick] if len(rows) else 0.0, 0.0)
         q, low, flag, pins = flows(fr["dir15"], upa15, west, north, dis.RES_15S, fr["q15"], None, cfg)
     else:
-        q = np.where(on, table["dis"][rows][pick] if len(rows) else 0.0, 0.0)
-        low, flag, pins = np.full(shape, np.nan), np.full(shape, rf.HYDRORIVERS, "uint8"), []
+        q, low, flag, pins = reach_q, np.full(shape, np.nan), np.full(shape, rf.HYDRORIVERS, "uint8"), []
     return {"name": "15s", "res": dis.RES_15S, "dirs": fr["dir15"], "msk": fr["msk15"], "upa": None, "q": q,
             "low": low, "flag": flag, "water": water15, "channel": on,
-            "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_15S, "pins": pins}  # fmt: skip
+            "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_15S, "pins": pins, "snap_upa": upa15,
+            "hydrorivers": reach_q}  # fmt: skip
 
 
 def block_window(lon, lat, inputs, cfg):
@@ -480,13 +482,48 @@ def block_window(lon, lat, inputs, cfg):
     return rows, pins
 
 
-def flows_block(lon, lat, cfg):
-    """Flow (mean, lowest month, flag, grid) at points of one block: on the grid's cell with the largest upstream
-    area within ``snap_cells`` of the point (3 arc-seconds; 15 arc-seconds: the reach cell with most flow)."""
+def snap(grid, r, c, lat, area, cfg):
+    """The cell a point at (r, c) stands for: with its reach's areas (``area`` = start, end km²) the nearest cell
+    within ``snap_reach_m`` whose upstream area fits that reach (as discharge's check: area_low x start to
+    area_high x end), else the cell with the largest upstream area within ``snap_cells``; None without data."""
+    res, dirs, upa = grid["res"], grid["dirs"], grid["snap_upa"]
+    dcfg, rcfg = cfg["discharge"], cfg["river_flow"]
+    height, width = dirs.shape
+    dy = res * dis.KM_PER_DEGREE * 1000
+    dx = dy * max(math.cos(math.radians(lat)), 1e-6)
+    if np.isfinite(area).all():
+        m = float(rcfg["snap_reach_m"])
+        kr, kc = int(math.ceil(m / dy)), int(math.ceil(m / dx))
+        r0, r1, c0, c1 = max(r - kr, 0), min(r + kr + 1, height), max(c - kc, 0), min(c + kc + 1, width)
+        sub = upa[r0:r1, c0:c1]
+        fits = (sub >= float(dcfg["area_low"]) * area[0]) & (sub <= float(dcfg["area_high"]) * area[1])
+        fits &= dirs[r0:r1, c0:c1] != dis.NODATA_DIR
+        rr, cc = np.nonzero(fits)
+        if rr.size:
+            dist = np.hypot((rr + r0 - r) * dy, (cc + c0 - c) * dx)
+            j = int(np.argmin(dist))
+            if dist[j] <= m:
+                return int(rr[j] + r0), int(cc[j] + c0)
+    k = int(rcfg["snap_cells"])
+    r0, r1, c0, c1 = max(r - k, 0), min(r + k + 1, height), max(c - k, 0), min(c + k + 1, width)
+    score = np.where(dirs[r0:r1, c0:c1] == dis.NODATA_DIR, -np.inf, upa[r0:r1, c0:c1])
+    if not score.size or not np.isfinite(score.max()):
+        return None
+    pr, pc = np.unravel_index(int(np.argmax(score)), score.shape)
+    return int(r0 + pr), int(c0 + pc)
+
+
+FLOW_COLUMNS = ["q", "low", "flow", "grid", "upa", "hydrorivers"]
+
+
+def flows_block(lon, lat, area, cfg):
+    """Flow at points of one block (``snap``; ``area``: points x (start, end) km² of their reach, NaN unknown):
+    mean, lowest month, flag, grid, the cell's upstream area and HydroRIVERS' flow at the same cell (DIS_AV_CMS /
+    UPLAND_SKM of the nearest reach x upstream area; 15 arc-seconds: the reach's DIS_AV_CMS)."""
     fr = frame(lon, lat, cfg)
-    n, k = len(lon), int(cfg["river_flow"]["snap_cells"])
-    out = {"q": np.full(n, np.nan), "low": np.full(n, np.nan), "flow": np.full(n, None, dtype=object),
-           "grid": np.full(n, None, dtype=object)}  # fmt: skip
+    n = len(lon)
+    out = {c: np.full(n, np.nan) for c in ("q", "low", "upa", "hydrorivers")}
+    out |= {"flow": np.full(n, None, dtype=object), "grid": np.full(n, None, dtype=object)}
     todo = np.arange(n)
     for build in (grid_3s, grid_15s):
         if not todo.size:
@@ -494,29 +531,19 @@ def flows_block(lon, lat, cfg):
         grid = build(fr, cfg)
         if grid is None:
             continue
-        res, dirs = grid["res"], grid["dirs"]
-        r = np.floor((fr["north"] - lat[todo]) / res).astype(int)
-        c = np.floor((lon[todo] - fr["west"]) / res).astype(int)
-        score = grid["upa"] if grid["upa"] is not None else np.where(grid["channel"], grid["q"], -1.0)
-        score = np.where(dirs == dis.NODATA_DIR, -np.inf, score)
+        r = np.floor((fr["north"] - lat[todo]) / grid["res"]).astype(int)
+        c = np.floor((lon[todo] - fr["west"]) / grid["res"]).astype(int)
         done = []
-        for j, (rr, cc) in enumerate(zip(r, c)):
-            r0, r1, c0, c1 = (
-                max(rr - k, 0),
-                min(rr + k + 1, dirs.shape[0]),
-                max(cc - k, 0),
-                min(cc + k + 1, dirs.shape[1]),
-            )
-            part = score[r0:r1, c0:c1]
-            if not part.size or not np.isfinite(part.max()):
+        for j, i in enumerate(todo):
+            cell = snap(grid, r[j], c[j], lat[i], area[i], cfg)
+            if cell is None:
                 continue
-            pr, pc = np.unravel_index(int(np.argmax(part)), part.shape)
-            i = todo[j]
-            out["q"][i], out["low"][i] = grid["q"][r0 + pr, c0 + pc], grid["low"][r0 + pr, c0 + pc]
-            out["flow"][i], out["grid"][i] = rf.FLAGS[int(grid["flag"][r0 + pr, c0 + pc])], grid["name"]
+            out["q"][i], out["low"][i] = grid["q"][cell], grid["low"][cell]
+            out["upa"][i], out["hydrorivers"][i] = grid["snap_upa"][cell], grid["hydrorivers"][cell]
+            out["flow"][i], out["grid"][i] = rf.FLAGS[int(grid["flag"][cell])], grid["name"]
             done.append(j)
         todo = np.delete(todo, done)
-    return pd.DataFrame(out)
+    return pd.DataFrame(out)[FLOW_COLUMNS]
 
 
 # --------------------------------------------------------------------------- #
@@ -585,26 +612,27 @@ def blocks(lon, lat, valid, size):
     return {key: group["pos"].to_numpy() for key, group in table.groupby(["x", "y"])}
 
 
-def flows_at(lon, lat, cfg):
-    """Flow at points (arrays): DataFrame q (mean, m³/s), low (lowest month), flow (flag), grid; NaN / None where
-    no grid has data. ``cfg`` as for assign_dilution; call ``setup`` first."""
+def flows_at(lon, lat, cfg, area=None):
+    """Flow at points (arrays; ``area``: points x (start, end) km² of each point's reach, NaN unknown): DataFrame
+    FLOW_COLUMNS, NaN / None where no grid has data. ``cfg`` as for assign_dilution; call ``setup`` first."""
     lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+    area = np.full((lon.size, 2), np.nan) if area is None else np.asarray(area, float)
     valid = np.isfinite(lon) & np.isfinite(lat)
     positions = blocks(lon, lat, valid, float(cfg["block_deg"]))
-    tasks = {key: (lon[pos], lat[pos], cfg) for key, pos in positions.items()}
+    tasks = {key: (lon[pos], lat[pos], area[pos], cfg) for key, pos in positions.items()}
     executor = partial(ProcessPoolExecutor, mp_context=multiprocessing.get_context("fork"))
     results = run_with_retry(flows_block_safe, tasks, default_cpu_workers(), "flows at points", executor_cls=executor)
-    out = pd.DataFrame({"q": np.full(lon.size, np.nan), "low": np.full(lon.size, np.nan),
-                        "flow": np.full(lon.size, None, dtype=object), "grid": np.full(lon.size, None, dtype=object)})  # fmt: skip
+    out = pd.DataFrame({c: np.full(lon.size, None, dtype=object) for c in FLOW_COLUMNS})
     for key, df in results.items():
-        out.iloc[positions[key], :] = df[["q", "low", "flow", "grid"]].astype(object).to_numpy()
-    out["q"], out["low"] = pd.to_numeric(out["q"]).astype(float), pd.to_numeric(out["low"]).astype(float)
+        out.iloc[positions[key], :] = df[FLOW_COLUMNS].astype(object).to_numpy()
+    for c in ("q", "low", "upa", "hydrorivers"):
+        out[c] = pd.to_numeric(out[c]).astype(float)
     return out
 
 
-def flows_block_safe(lon, lat, cfg):
+def flows_block_safe(lon, lat, area, cfg):
     try:
-        return flows_block(lon, lat, cfg)
+        return flows_block(lon, lat, area, cfg)
     except Exception:
         logger.exception("flows: block around %.3f, %.3f failed", float(np.mean(lon)), float(np.mean(lat)))
-        return pd.DataFrame({"q": np.nan, "low": np.nan, "flow": None, "grid": None}, index=range(len(lon)))
+        return pd.DataFrame({c: [None] * len(lon) for c in FLOW_COLUMNS})

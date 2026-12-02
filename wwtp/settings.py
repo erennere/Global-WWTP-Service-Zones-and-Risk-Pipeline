@@ -553,6 +553,7 @@ class RiverFlow(Section):
     keep_loss_share: Fraction
     max_runoff_mm_year: PositiveFloat
     max_rounds: PositiveInt
+    snap_reach_m: PositiveFloat
     snap_cells: NonNegativeInt
     north_from_lat: Annotated[float, Field(ge=-90, le=90)]
     north_window_deg: PositiveFloat

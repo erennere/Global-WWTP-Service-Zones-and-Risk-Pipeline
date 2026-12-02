@@ -299,3 +299,14 @@ def test_the_hydrography90m_download_takes_the_tiles_of_the_plants_north_of_60(t
     assert files == ["accumulation_h20v02.tif", "direction_h20v02.tif", "manifest.json"]
     assert manifest["windows"] == 1 and manifest["windows_covered"] == 1
     assert not any("h00v00" in u for u in asked)  # far away: never fetched once the plant was covered
+
+
+def test_a_point_snaps_to_the_cell_of_its_reachs_river():
+    upa = np.zeros((21, 21), np.float32)
+    upa[:, 15] = 5000.0  # a river five cells east of the point
+    upa[10, 11] = 3.0  # a creek cell next to the point
+    grid = {"res": dis.RES_3S, "dirs": np.ones((21, 21), np.uint8), "snap_upa": upa}
+    cfg = {"discharge": {"area_low": 0.7, "area_high": 1.3},
+           "river_flow": {"snap_reach_m": 1000, "snap_cells": 2}}  # fmt: skip
+    assert dil.snap(grid, 10, 10, 50.0, np.array([4000.0, 5200.0]), cfg) == (10, 15)  # the reported river
+    assert dil.snap(grid, 10, 10, 50.0, np.array([np.nan, np.nan]), cfg) == (10, 11)  # no reach: within 2 cells

@@ -46,14 +46,16 @@ Measures per plant and candidate, against the plant's outfall nearest to the can
 ``dist_km`` (candidate point to the real outfall), ``type_ok`` (river for FW, sea for CW; ES and land not scored),
 ``same_reach``, ``relation`` (same reach / ours upstream / ours downstream / other river / ours none, along
 HydroRIVERS), ``flow_log10`` (|log10| of the candidate reach's mean discharge over the real reach's),
-``wg3_flow_log10`` (the same with the river flow at the two points themselves: section river_flow, WaterGAP 3 at
-90 m, HydroRIVERS outside it; also ``q_wg3_true`` / ``q_wg3_cand`` (mean), ``low_wg3_*`` (lowest month) and
-``wg3_flow_*`` (where the flow comes from)). Summaries for all plants, per water body type, per country and for
+``wg3_flow_log10`` (the same with the river flow at the two points themselves, each on the 90 m cell of its
+reach's river: section river_flow, WaterGAP 3 at 90 m, HydroRIVERS outside it; also ``q_wg3_true`` /
+``q_wg3_cand`` (mean), ``low_wg3_*`` (lowest month), ``wg3_flow_*`` (where the flow comes from) and
+``q_hr_true`` (HydroRIVERS on the same cell)). Summaries for all plants, per water body type, per country and for
 the plants HydroWASTE has an outfall for (head to head).
 
 Writes ``paths.output_dir``/plants.csv (one row per plant and candidate), summary.csv, flows.csv (WaterGAP 3 at the
-real outfalls against HydroRIVERS' DIS_AV_CMS of their reach, by river size ``flow_size_breaks`` and where the
-flow comes from: median ratio, share within ``flow_factor``, lowest month over mean) and sources.csv (each truth
+real outfalls against HydroRIVERS on the same cell (q of the nearest reach x upstream area), by river size
+(DIS_AV_CMS of the reach, ``flow_size_breaks``) and where the flow comes from: median ratio, share within
+``flow_factor``, lowest month over mean) and sources.csv (each truth
 file: used or why not, its outfalls, the plants linked to it); prints the summaries and the sources.
 """
 
@@ -523,33 +525,50 @@ def flows(reaches, table):
     return np.where((rows >= 0) & ~np.isnan(ids), table["dis"][np.maximum(rows, 0)], np.nan)
 
 
+def reach_areas(reaches, table):
+    """(start, end) km² of each reach (NaN without one)."""
+    ids = dis.reach_ids(np.asarray(reaches, dtype=object))
+    rows = dis.reach_rows(table, np.nan_to_num(ids, nan=-1).astype("int64"))
+    ok = (rows >= 0) & ~np.isnan(ids)
+    at = np.maximum(rows, 0)
+    return np.column_stack([np.where(ok, table["start"][at], np.nan), np.where(ok, table["end"][at], np.nan)])
+
+
 def point_flows(plants, table, cfg):
     """River flow (river_flow: WaterGAP 3 at 90 m, HydroRIVERS outside it) at every real outfall into a river and
-    at every candidate's point on a river: plants gets q_wg3_true / q_wg3_cand (mean, m³/s), low_wg3_true /
-    low_wg3_cand (lowest month), wg3_flow_true / wg3_flow_cand (where the flow comes from) and wg3_flow_log10
-    (|log10| of the candidate's flow over the real outfall's). Also the table of WaterGAP 3 against HydroRIVERS
-    (DIS_AV_CMS of the real outfall's reach) by river size."""
+    at every candidate's point on a river, each on the cell of its reach's river (dil.snap): plants gets
+    q_wg3_true / q_wg3_cand (mean, m³/s), low_wg3_true / low_wg3_cand (lowest month), wg3_flow_true /
+    wg3_flow_cand (where the flow comes from), q_hr_true (HydroRIVERS at the same cell) and wg3_flow_log10
+    (|log10| of the candidate's flow over the real outfall's). Also the table of WaterGAP 3 against HydroRIVERS at
+    the real outfalls, by river size (DIS_AV_CMS of the real outfall's reach)."""
     on_river = plants["kind"].isin([FRESHWATER, ESTUARY]) & ~plants["at_plant"].astype(bool)
     cand_river = plants["type"] == dis.RIVER
-    pts = pd.concat([plants.loc[on_river, ["lon", "lat"]],
-                     plants.loc[cand_river, ["lon_cand", "lat_cand"]].set_axis(["lon", "lat"], axis=1)])  # fmt: skip
-    pts = pts.dropna().drop_duplicates().reset_index(drop=True)
+    sides = {"true": ("lon", "lat", "true_reach", on_river), "cand": ("lon_cand", "lat_cand", "reach", cand_river)}
+    pts = pd.concat([plants.loc[mask, [x, y, reach]].set_axis(["lon", "lat", "reach"], axis=1)
+                     for x, y, reach, mask in sides.values()])  # fmt: skip
+    pts["reach"] = dis.reach_ids(pts["reach"])  # one key type for both sides (int, Float64, text)
+    pts = pts.dropna(subset=["lon", "lat"]).drop_duplicates().reset_index(drop=True)
     run_cfg = dil.setup(cfg["dilution"])
-    got = dil.flows_at(pts["lon"].to_numpy(float), pts["lat"].to_numpy(float), run_cfg)
+    got = dil.flows_at(pts["lon"].to_numpy(float), pts["lat"].to_numpy(float), run_cfg,
+                       reach_areas(pts["reach"], table))  # fmt: skip
     pts = pd.concat([pts, got], axis=1)
-    for side, (x, y), mask in (("true", ("lon", "lat"), on_river), ("cand", ("lon_cand", "lat_cand"), cand_river)):
-        joined = plants[[x, y]].merge(pts.rename(columns={"lon": x, "lat": y}), on=[x, y], how="left")
+    for side, (x, y, reach, mask) in sides.items():
+        keys = plants[[x, y, reach]].set_axis(["lon", "lat", "reach"], axis=1)
+        keys = keys.assign(reach=dis.reach_ids(keys["reach"]))
+        joined = keys.merge(pts, on=["lon", "lat", "reach"], how="left")
         plants[f"q_wg3_{side}"] = np.where(mask, joined["q"].to_numpy(float), np.nan)
         plants[f"low_wg3_{side}"] = np.where(mask, joined["low"].to_numpy(float), np.nan)
         plants[f"wg3_flow_{side}"] = np.where(mask, joined["flow"].to_numpy(object), None)
+        if side == "true":
+            plants["q_hr_true"] = np.where(mask, joined["hydrorivers"].to_numpy(float), np.nan)
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.abs(np.log10(plants["q_wg3_cand"] / plants["q_wg3_true"]))
     plants["wg3_flow_log10"] = np.where(np.isfinite(ratio), ratio, np.nan)
-    # WaterGAP 3 against HydroRIVERS at the real outfalls (one row per outfall)
+    # WaterGAP 3 against HydroRIVERS at the real outfalls (one row per outfall), both on the same cell
     real = plants[on_river].drop_duplicates(["plant", "outfall", "lon", "lat"])
     real = real.assign(hydrorivers=flows(real["true_reach"], table)).dropna(subset=["hydrorivers", "q_wg3_true"])
-    real = real[(real["hydrorivers"] > 0) & (real["q_wg3_true"] > 0)]
-    real["log10_wg3_over_hr"] = np.log10(real["q_wg3_true"] / real["hydrorivers"])
+    real = real[(real["hydrorivers"] > 0) & (real["q_wg3_true"] > 0) & (real["q_hr_true"] > 0)]
+    real["log10_wg3_over_hr"] = np.log10(real["q_wg3_true"] / real["q_hr_true"])
     breaks = [float(b) for b in cfg["flow_size_breaks"]]
     labels = [f"<{breaks[0]:g}"] + [f"{a:g}-{b:g}" for a, b in zip(breaks[:-1], breaks[1:])] + [f">={breaks[-1]:g}"]
     real["size"] = pd.cut(real["hydrorivers"], [0, *breaks, np.inf], labels=labels, right=False)
@@ -557,7 +576,8 @@ def point_flows(plants, table, cfg):
     rows = []
     for (size, flag), d in [(("all", "all"), real)] + list(real.groupby(["size", "wg3_flow_true"], observed=True)):
         rows.append({"hydrorivers_m3s": size, "flow": flag, "outfalls": len(d),
-                     "median_hydrorivers": d["hydrorivers"].median(), "median_wg3": d["q_wg3_true"].median(),
+                     "median_hydrorivers_reach": d["hydrorivers"].median(),
+                     "median_hydrorivers_here": d["q_hr_true"].median(), "median_wg3": d["q_wg3_true"].median(),
                      "median_log10_wg3_over_hr": d["log10_wg3_over_hr"].median(),
                      f"within_x{cfg['flow_factor']:g}": (d["log10_wg3_over_hr"].abs() <= factor).mean(),
                      "median_wg3_low_over_mean": (d["low_wg3_true"] / d["q_wg3_true"]).median()})  # fmt: skip
