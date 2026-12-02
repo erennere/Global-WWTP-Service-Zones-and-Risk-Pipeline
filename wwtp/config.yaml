@@ -1170,11 +1170,38 @@ river_flow:
     user_agent: 'Mozilla/5.0 (compatible; wwtp-river-flow/1.0)'
     connect_timeout_seconds: 30
     request_timeout_seconds: 1800
+  # python -m wwtp.data_merge.river_flow check: the 3 arc-second grids around these places (name: [lon, lat]),
+  # check_window_deg of latitude to each side, against their own flow accumulation; written to paths.check_csv.
+  # flow_comparison of 3 Dec 2026: WaterGAP 3 and the method near 0 on most small rivers north of 60°N
+  # (Hydrography90m) and on all rivers of Sweden and Norway south of 60°N, north-west Russia and part of the
+  # Middle East (HydroSHEDS at 3 arc-seconds); Estonia, Latvia, Denmark, Frankfurt and Cairo for comparison
+  check_window_deg: 0.3
+  check_points:
+    oulu: [25.47, 65.01]
+    umea: [20.26, 63.83]
+    trondheim: [10.40, 63.43]
+    tampere: [23.76, 61.50]
+    selfoss: [-21.0, 63.93]
+    arkhangelsk: [40.52, 64.54]
+    goteborg: [11.97, 57.70]
+    stockholm: [18.07, 59.33]
+    malmo: [13.0, 55.6]
+    oslo: [10.75, 59.91]
+    visby: [18.3, 57.64]
+    novgorod: [31.27, 58.52]
+    baghdad: [44.37, 33.31]
+    amman: [35.93, 31.95]
+    tartu: [26.72, 58.38]
+    riga: [24.1, 56.95]
+    copenhagen: [12.3, 55.65]
+    frankfurt: [8.68, 50.11]
+    cairo: [31.24, 30.04]
   paths:
     data_dir: null
     # The WaterGAP 3 team's NetCDF (Europe, 2015-2024; Eren's export folder wastewater_contribution, 26 Nov 2026)
     watergap3: '{data_dir}/watergap3/wastewater_contribution.nc'
     north_dir: '{data_dir}/north_90m'
+    check_csv: '{data_dir}/release/discharge_validation/grid_check.csv'
 
 # WaterGAP 2.2 against WaterGAP 3 on every river in WaterGAP 3's area (wwtp/data_merge/flow_comparison.py, rule
 # flow_comparison after discharge_validation; Eren, 2 Dec 2026). WaterGAP 2.2 as the HydroSHEDS team downscaled

@@ -558,13 +558,15 @@ class RiverFlow(Section):
     north_from_lat: Annotated[float, Field(ge=-90, le=90)]
     north_window_deg: PositiveFloat
     hydrography90m: Hydrography90m
+    check_window_deg: PositiveFloat
+    check_points: dict[str, Annotated[list[float], Field(min_length=2, max_length=2)]]
     paths: Paths
 
     @model_validator(mode="after")
     def _consistent(self):
         if "{folder}" not in self.hydrography90m.url or "{file}" not in self.hydrography90m.url:
             raise ValueError("hydrography90m.url must hold {folder} and {file}")
-        missing = {"watergap3", "north_dir"} - set(self.paths)
+        missing = {"watergap3", "north_dir", "check_csv"} - set(self.paths)
         if missing:
             raise ValueError(f"paths needs {sorted(missing)}")
         return self

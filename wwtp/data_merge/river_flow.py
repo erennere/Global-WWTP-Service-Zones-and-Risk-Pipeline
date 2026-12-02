@@ -189,10 +189,10 @@ class NorthTiles:
         part = src.read(1, window=Window(c0 - fc, r0 - fr, c1 - c0, r1 - r0))
         return part, src.nodata, (slice(r0 - row0, r1 - row0), slice(c0 - col0, c1 - col0))
 
-    def read(self, col0, row0, width, height):
+    def read(self, col0, row0, width, height, grass=GRASS_TO_ESRI):
         """Flow directions (HydroSHEDS codes: 0 leaves the land, 255 no data), land mask (3 an inland sink),
         upstream area (km², 0 off the land), the sea (no data of a tile), land without a tile, and the kind of
-        the tiles read."""
+        the tiles read. ``grass``: the HydroSHEDS code of each Hydrography90m code (0-8; check tries others)."""
         dirs = np.full((height, width), NO_TILE, np.uint8)
         msk = np.ones((height, width), np.uint8)
         upa = np.zeros((height, width), np.float32)
@@ -215,7 +215,7 @@ class NorthTiles:
                 v = part.astype(np.int64)
                 off = (v == nodata) if nodata is not None else np.zeros(v.shape, bool)
                 a = np.abs(np.where(off, 0, v))
-                code = np.where(a <= 8, GRASS_TO_ESRI[np.minimum(a, 8)], 0).astype(np.uint8)
+                code = np.where(a <= 8, grass[np.minimum(a, 8)], 0).astype(np.uint8)
                 sink = ~off & (a == 0)  # no direction: the water stays (a depression)
                 code[sink] = dis.OUTLET
                 code[off] = dis.NODATA_DIR
@@ -565,6 +565,120 @@ def flow_window(dirs, upa, west, north, res, wg, fallback, open_sources, cfg, pi
             "pin_mean": pin_q.mean(axis=1), "pin_low": pin_q.min(axis=1)}  # fmt: skip
 
 
+# --------------------------------------------------------------------------- #
+# Check of the 3 arc-second grids (python -m wwtp.data_merge.river_flow check)  #
+# --------------------------------------------------------------------------- #
+# Hydrography90m direction codes read other ways (the HydroSHEDS code of codes 1-8): which one routes the water
+# to the tiles' own accumulation
+GRASS_VARIANTS = {
+    "r.watershed (1 NE, counterclockwise)": [128, 64, 32, 16, 8, 4, 2, 1],
+    "1 E, counterclockwise": [1, 128, 64, 32, 16, 8, 4, 2],
+    "1 NE, clockwise": [128, 1, 2, 4, 8, 16, 32, 64],
+    "north and south swapped": [2, 4, 8, 16, 32, 64, 128, 1],
+}
+
+
+def routed_check(dirs, own_km2, north, res, max_km2=50.0, margin=0.25):
+    """The area routed through ``dirs`` against the grid's own upstream area ``own_km2``, on the cells of 1 to
+    ``max_km2`` km² away from the window's edge (``margin`` of each side): their catchments lie in the window."""
+    height, width = dirs.shape
+    valid = (dirs != dis.NODATA_DIR).ravel()
+    ds = downstream(dirs)
+    order = levels(ds, valid)
+    seen = sum(cells.size for cells, _, _ in order)
+    routed = np.repeat(cell_areas(north, res, height), width)[:, None].astype("float64")
+    routed[~valid] = 0
+    accumulate(order, routed)
+    rr, cc = np.divmod(np.arange(dirs.size), width)
+    inner = (
+        (rr >= margin * height) & (rr < (1 - margin) * height) & (cc >= margin * width) & (cc < (1 - margin) * width)
+    )
+    own = own_km2.ravel().astype("float64")
+    sel = valid & inner & (own >= 1) & (own <= max_km2)
+    ratio = routed[sel, 0] / own[sel]
+    out = {"land_cells": int(valid.sum()), "loop_cells": int(valid.sum()) - seen, "cells_checked": int(sel.sum())}
+    if sel.any():
+        out |= {"median_routed_over_own": float(np.median(ratio)),
+                "within_10pct": float((np.abs(ratio - 1) <= 0.1).mean()),
+                "within_x2": float(((ratio >= 0.5) & (ratio <= 2)).mean())}  # fmt: skip
+    return out
+
+
+def check(cfg, dcfg):
+    """Around every ``check_points``: HydroSHEDS at 3 arc-seconds (land at 15 arc-seconds without 3 arc-second
+    directions or accumulation, which files hold data there, routed area against its accumulation) and the
+    Hydrography90m tiles (raw direction values, routed area against the tiles' accumulation for every
+    GRASS_VARIANTS). One row per place and grid into ``paths.check_csv``; printed."""
+    grids = dis.lattices(dcfg)
+    tiles = NorthTiles(cfg["paths"]["north_dir"])
+    half = float(cfg["check_window_deg"])
+    rows = []
+    for name, (lon, lat) in cfg["check_points"].items():
+        dlon = half / max(math.cos(math.radians(abs(lat))), 1e-6)
+        col0 = math.floor((lon - dlon + 180) / dis.RES_3S / dis.FACTOR) * dis.FACTOR
+        row0 = math.floor((90 - lat - half) / dis.RES_3S / dis.FACTOR) * dis.FACTOR
+        width = math.ceil(2 * dlon / dis.RES_3S / dis.FACTOR) * dis.FACTOR
+        height = math.ceil(2 * half / dis.RES_3S / dis.FACTOR) * dis.FACTOR
+        north = 90 - row0 * dis.RES_3S
+        base = {"place": name, "lon": lon, "lat": lat}
+        # HydroSHEDS, 3 arc-seconds
+        f = dis.FACTOR
+        dir15 = grids[("dir", "15s")].read(col0 // f, row0 // f, width // f, height // f)
+        land = np.repeat(np.repeat(dir15 != dis.NODATA_DIR, f, axis=0), f, axis=1)
+        dirs = grids[("dir", "3s")].read(col0, row0, width, height)
+        acc = grids[("acc", "3s")].read(col0, row0, width, height)
+        has_dir, has_acc = dirs != dis.NODATA_DIR, acc != grids[("acc", "3s")].nodata
+        by_file = []
+        for layer in ("dir", "acc"):
+            lattice = grids[(layer, "3s")]
+            for path in lattice.files:
+                part = dis.Lattice([path], dis.RES_3S).read(col0, row0, width, height)
+                k = int((part != lattice.nodata).sum())
+                if k:
+                    by_file.append(f"{layer}:{os.path.basename(path)}={k}")
+        row = base | {"grid": "hydrosheds 3s", "land15_cells": int(land.sum()),
+                      "land15_without_dir3": float((land & ~has_dir).sum() / max(land.sum(), 1)),
+                      "dir3_without_acc3": float((has_dir & ~has_acc).sum() / max(has_dir.sum(), 1)),
+                      "files_with_data": " ".join(by_file) or "none"}  # fmt: skip
+        if has_dir.any():
+            lat3 = north - (np.arange(height) + 0.5) * dis.RES_3S
+            cell_km2 = (dis.RES_3S * dis.KM_PER_DEGREE) ** 2 * np.cos(np.radians(lat3))
+            own = np.where(has_acc, acc, 0).astype("float64") * cell_km2[:, None]
+            row |= routed_check(dirs, own, north, dis.RES_3S)
+        rows.append(row)
+        # Hydrography90m / MERIT tiles
+        west, south = col0 * dis.RES_3S - 180, north - height * dis.RES_3S
+        over = tiles.overlapping(west, south, west + width * dis.RES_3S, north) if tiles else []
+        if not over:
+            rows.append(base | {"grid": "north tiles", "files_with_data": "no tile"})
+            continue
+        values = []
+        for tile in over:
+            got = tiles._part(tile, "direction", col0, row0, width, height)
+            if got is not None:
+                part, nodata, _ = got
+                v, k = np.unique(part, return_counts=True)
+                top = np.argsort(-k)[:14]
+                values.append(f"{tile['name']} {part.dtype} nodata={nodata}: "
+                              + " ".join(f"{v[i]}:{k[i]}" for i in sorted(top)))  # fmt: skip
+        for variant, codes in GRASS_VARIANTS.items():
+            grass = np.zeros(9, np.uint8)
+            grass[1:] = codes
+            d, _, upa, sea, missing, kind = tiles.read(col0, row0, width, height, grass=grass)
+            rows.append(base | {"grid": f"{kind}: {variant}", "files_with_data": " | ".join(values),
+                                "land15_cells": int(land.sum()),
+                                "land15_without_dir3": float((land & missing).sum() / max(land.sum(), 1))}
+                        | routed_check(d, upa, north, dis.RES_3S))  # fmt: skip
+    table = pd.DataFrame(rows)
+    with pd.option_context("display.width", 250, "display.max_columns", 30, "display.max_colwidth", 60):
+        print(table.drop(columns=["files_with_data"]).round(3).to_string(index=False))
+    path = cfg["paths"]["check_csv"]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    table.to_csv(path, index=False)
+    print(f"written: {path}")
+    return table
+
+
 def pin_summary(stats):
     """One line for the log from the pins counts of many windows."""
     total = pd.DataFrame(stats).sum() if len(stats) else pd.Series(dtype=float)
@@ -573,10 +687,13 @@ def pin_summary(stats):
 
 def main():
     parser = argparse.ArgumentParser(description="River flow: download the 3 arc-second tiles north of 60°N")
-    parser.add_argument("command", choices=["download"])
-    parser.parse_args()
+    parser.add_argument("command", choices=["download", "check"])
+    args = parser.parse_args()
     from ..starter import load_config
 
+    if args.command == "check":
+        check(load_config(script_name="river_flow"), load_config(script_name="discharge"))
+        return
     download(load_config(script_name="river_flow"), load_config(script_name="release_export"))
 
 

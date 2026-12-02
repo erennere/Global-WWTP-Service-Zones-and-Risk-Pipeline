@@ -310,3 +310,28 @@ def test_a_point_snaps_to_the_cell_of_its_reachs_river():
            "river_flow": {"snap_reach_m": 1000, "snap_cells": 2}}  # fmt: skip
     assert dil.snap(grid, 10, 10, 50.0, np.array([4000.0, 5200.0]), cfg) == (10, 15)  # the reported river
     assert dil.snap(grid, 10, 10, 50.0, np.array([np.nan, np.nan]), cfg) == (10, 11)  # no reach: within 2 cells
+
+
+def test_the_grid_check_finds_the_direction_codes_that_route_to_the_accumulation(tmp_path):
+    cfg = setup(tmp_path)
+    rcfg, dcfg = cfg["river_flow"], cfg["discharge"]
+    # a Hydrography90m tile around the made-up world: rows above 200 drain north (out of the window), the
+    # others south; its accumulation is the land of the rows from 200 down to the cell
+    west, top, h, w = 7.8, 50.3, 800, 900
+    d = np.where(np.arange(h)[:, None] < 200, 2, 6) * np.ones((1, w), np.int16)
+    lat = top - (np.arange(h) + 0.5) * dis.RES_3S
+    km2 = (dis.RES_3S * dis.KM_PER_DEGREE) ** 2 * np.cos(np.radians(lat))
+    acc = np.where(np.arange(h) < 200, km2, np.cumsum(np.where(np.arange(h) < 200, 0, km2)))
+    tile(tmp_path / "north" / "hydrography90m", ["direction_h18v03.tif", "accumulation_h18v03.tif"], west, top,
+         [(d, "int16", -9999), (np.repeat(acc[:, None], w, axis=1), "float32", -9999)])  # fmt: skip
+    rcfg["check_window_deg"] = 0.2
+    rcfg["check_points"] = {"world": [8.175, 49.967]}
+    rcfg["paths"] = {**rcfg["paths"], "check_csv": str(tmp_path / "check.csv")}
+    table = rf.check(rcfg, dcfg).set_index("grid")
+    hs = table.loc["hydrosheds 3s"]
+    assert hs["land15_without_dir3"] > 0.5 and "dir:" in hs["files_with_data"] and "acc:" in hs["files_with_data"]
+    right = table.loc["hydrography90m: r.watershed (1 NE, counterclockwise)"]
+    swapped = table.loc["hydrography90m: north and south swapped"]
+    assert right["cells_checked"] > 1000 and right["within_10pct"] > 0.99 and right["loop_cells"] == 0
+    assert swapped["loop_cells"] > 0 and not swapped["within_10pct"] > 0.5
+    assert os.path.exists(tmp_path / "check.csv")
