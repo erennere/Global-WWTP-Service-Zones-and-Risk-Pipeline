@@ -1,8 +1,8 @@
 """Option 3 of the discharge location: where the river is large enough to dilute the plant's effluent.
 
-Settings: config.yaml, section ``discharge_dilution`` (and ``discharge`` for the HydroSHEDS rasters and
-HydroRIVERS). Proposed by Sukanya Randhawa (1 Dec 2026, "WWTP Outfall Assignment: Implementation Workflow");
-compared with the other options by discharge_validation (candidate ``dilution``).
+Settings: config.yaml, section ``discharge_dilution`` (``discharge`` for the HydroSHEDS rasters and HydroRIVERS,
+``river_flow`` for the flows). Proposed by Sukanya Randhawa (1 Dec 2026, "WWTP Outfall Assignment:
+Implementation Workflow"); compared with the other options by discharge_validation (candidate ``dilution``).
 
 For every plant:
 
@@ -12,11 +12,13 @@ For every plant:
    the median country rate where a country has none, kept within ``per_capita_l_day_range``.
 2. The receiving river needs Q >= Q_min = (``df_min`` - 1) x W (dilution factor at least ``df_min``) and an
    upstream area of at least ``min_upstream_km2`` (a real channel).
-3. River flow at 90 m (3 arc-seconds): Q = q x upstream area of the cell, q the specific discharge (m³/s per
-   km²). ``flow_source`` hydrorivers: q of the nearest HydroRIVERS reach (DIS_AV_CMS / UPLAND_SKM, WaterGAP 2.2
-   downscaled by HydroSHEDS); watergap: Q / upstream area of the WaterGAP cell (rasters ``watergap_q_path``,
-   ``watergap_area_path``), nearest cell. The upstream area of a 3 arc-second cell is its flow accumulation
-   (cells) x the cell area at its latitude.
+3. River flow at 90 m (3 arc-seconds), ``flow_source``: watergap3 (section river_flow,
+   wwtp/data_merge/river_flow.py: every 5 arc-minute cell's WaterGAP 3 discharge pinned on our river where it
+   leaves the cell, the water gained between pins spread over the land between them; mean of the months and
+   lowest month; HydroRIVERS outside WaterGAP 3, flagged) or hydrorivers (q of the nearest HydroRIVERS reach,
+   DIS_AV_CMS / UPLAND_SKM: WaterGAP 2.2 downscaled by HydroSHEDS, times the cell's upstream area; no low
+   flow). The upstream area of a 3 arc-second cell is its flow accumulation (cells) x the cell area at its
+   latitude.
 4. Heavy industry (``heavy_categories``): a lake, the sea or a river with Q >= ``heavy_q_m3s`` within
    ``heavy_km`` of the plant's footprint (code heavy_adjacent).
 5. A qualifying cell (Q >= Q_min, a lake of HydroLAKES of at least ``min_lake_km2``, or the sea) within
@@ -26,17 +28,19 @@ For every plant:
    directions, to the first cell with Q >= Q_min (flow_path), a lake or the sea (lake_or_coast), or an inland
    sink (sink), at most the path cap of the plant's size class (``size_breaks``, ``cap_km``); past the cap,
    the last cell (cap_reached: low dilution, not moved to a distant river).
-7. North of 60°N and where the 3 arc-second data end: the same on the 15 arc-second grid, on which HydroRIVERS
-   was drawn: a channel is a cell with a reach, Q its DIS_AV_CMS (no upstream area there).
+7. North of 60°N (river_flow ``merit_from_lat``): MERIT Hydro at 3 arc-seconds when its tiles are there
+   (``paths.merit_dir``; upstream areas in km²). Without them, and where the 3 arc-second data end: the same on
+   the 15 arc-second grid, on which HydroRIVERS was drawn: a channel is a cell with a reach, its flow WaterGAP 3
+   pinned on the reaches (watergap3) or its DIS_AV_CMS (hydrorivers).
 
 Columns (``OUTPUT_COLUMNS``): DIL_CODE (above, no_data without a start cell, error when the block failed),
 DIL_WATER (river, lake, sea, sink, none), DIL_LON / DIL_LAT the outfall, DIL_PATH_KM the path (or the distance
-from the footprint for heavy_adjacent / riverbank), DIL_Q (m³/s at the outfall; none at a lake or the sea),
-DIL_UPA (km²), DIL_W (effluent, m³/s), DIL_QMIN, DIL_DF = (Q + W) / W at a river (none at a lake or the sea),
-DIL_GRID (3s or 15s).
+from the footprint for heavy_adjacent / riverbank), DIL_Q / DIL_Q_LOW (m³/s at the outfall, mean and lowest
+month; none at a lake or the sea), DIL_UPA (km²), DIL_W (effluent, m³/s), DIL_QMIN, DIL_DF / DIL_DF_LOW = (Q +
+W) / W at a river (none at a lake or the sea), DIL_FLOW (where the flow comes from: watergap3, watergap3_open
+when water of unknown gain reaches the cell before a pin, hydrorivers), DIL_GRID (3s, merit or 15s).
 
-Not done: MERIT Hydro (registration needed; HydroSHEDS 3 arc-seconds below 60°N, 15 arc-seconds above), the
-flag for industrial plants that may discharge to a sewer (needs GHS-SMOD; it moves no outfall).
+Not done: the flag for industrial plants that may discharge to a sewer (needs GHS-SMOD; it moves no outfall).
 """
 
 from __future__ import annotations
@@ -52,19 +56,20 @@ from functools import partial
 import numpy as np
 import pandas as pd
 import pyogrio
-import rasterio
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
-from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 
 from ..utils import atomic_output, default_cpu_workers, get_iso_codes, run_with_retry
 from . import discharge as dis
+from . import river_flow as rf
 
 logger = logging.getLogger(__name__)
 
-OUTPUT_COLUMNS = ["DIL_CODE", "DIL_WATER", "DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_Q", "DIL_UPA", "DIL_W",
-                  "DIL_QMIN", "DIL_DF", "DIL_GRID"]  # fmt: skip
+OUTPUT_COLUMNS = ["DIL_CODE", "DIL_WATER", "DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_Q", "DIL_Q_LOW", "DIL_UPA",
+                  "DIL_W", "DIL_QMIN", "DIL_DF", "DIL_DF_LOW", "DIL_FLOW", "DIL_GRID"]  # fmt: skip
+NUMERIC = ["DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_Q", "DIL_Q_LOW", "DIL_UPA", "DIL_W", "DIL_QMIN", "DIL_DF",
+           "DIL_DF_LOW"]  # fmt: skip
 # DIL_CODE: how the outfall was found
 HEAVY, BANK, FLOW, LAKE_COAST, SINK, CAP, NO_DATA, ERROR = (
     "heavy_adjacent", "riverbank", "flow_path", "lake_or_coast", "sink", "cap_reached", "no_data", "error"
@@ -74,9 +79,11 @@ RIVER, LAKE, SEA, INLAND, NONE = "river", "lake", "sea", "sink", "none"
 W_LAKE, W_SEA = 1, 2
 # Path states (as discharge.walk)
 ACTIVE, AT_FLOW, AT_WATER, AT_SINK, AT_CAP, OFF_DATA = 0, 1, 2, 3, 4, 5
+WATERGAP3 = "watergap3"  # flow_source
+MERIT = "merit"  # DIL_GRID of a window on MERIT Hydro
 
-# Set before the worker processes start (fork): rasters, reach table, the settings
-_GRIDS, _REACHES, _CFG = None, None, None
+# Set before the worker processes start (fork): rasters, reach table, WaterGAP 3, MERIT Hydro
+_GRIDS, _REACHES, _WG, _MERIT = None, None, None, None
 
 
 # --------------------------------------------------------------------------- #
@@ -154,30 +161,16 @@ def lakes_file(cfg):
 # --------------------------------------------------------------------------- #
 # Specific discharge                                                          #
 # --------------------------------------------------------------------------- #
-def specific_discharge(west, north, w15, h15, rivers, rows, cfg):
-    """q (m³/s per km²) on the window's 15 arc-second grid: of the nearest HydroRIVERS reach, or of the
-    WaterGAP cell (nearest)."""
-    transform = from_origin(west, north, dis.RES_15S, dis.RES_15S)
-    if cfg["flow_source"] == "watergap":
-        with rasterio.open(cfg["watergap_q_path"]) as qs, rasterio.open(cfg["watergap_area_path"]) as areas:
-            q_src, a_src = qs.read(1).astype(float), areas.read(1).astype(float)
-            src_transform, src_crs = qs.transform, qs.crs
-            for nodata, arr in ((qs.nodata, q_src), (areas.nodata, a_src)):
-                if nodata is not None:
-                    arr[arr == nodata] = np.nan
-        q = np.where(a_src > 0, q_src / a_src, np.nan)
-        out = np.full((h15, w15), np.nan)
-        reproject(q, out, src_transform=src_transform, src_crs=src_crs, dst_transform=transform, dst_crs="EPSG:4326",
-                  resampling=Resampling.nearest, src_nodata=np.nan, dst_nodata=np.nan)  # fmt: skip
-        return out
+def specific_discharge(w15, h15, west, north, rivers, rows):
+    """q (m³/s per km²) of the nearest HydroRIVERS reach on the window's 15 arc-second grid."""
     table = _REACHES
     if not len(rows):
         return np.full((h15, w15), np.nan)
     with np.errstate(divide="ignore", invalid="ignore"):
         q_reach = np.where(table["end"][rows] > 0, table["dis"][rows] / table["end"][rows], np.nan)
     order = np.argsort(table["end"][rows], kind="stable")  # larger reaches last: they win shared cells
-    burnt = rasterize(((rivers.geometry.iloc[k], k + 1) for k in order), out_shape=(h15, w15), transform=transform,
-                      fill=0, dtype="int32")  # fmt: skip
+    burnt = rasterize(((rivers.geometry.iloc[k], k + 1) for k in order), out_shape=(h15, w15),
+                      transform=from_origin(west, north, dis.RES_15S, dis.RES_15S), fill=0, dtype="int32")  # fmt: skip
     if not (burnt > 0).any():
         return np.full((h15, w15), np.nan)
     nearest = ndimage.distance_transform_edt(burnt == 0, return_distances=False, return_indices=True)
@@ -304,9 +297,10 @@ def find(lon, lat, inputs, grid, west, north, cfg):
 
 def window(lon, lat, cfg):
     """Bounds on the 15 arc-second grid around the points that hold every path (largest cap) and every
-    footprint search."""
+    footprint search, and with flow_source watergap3 the pins upstream (``halo_deg`` of river_flow)."""
     reach_km = max(float(v) for v in cfg["cap_km"]) + max(float(cfg["heavy_km"]), float(cfg["bank_km"])) + 2
-    reach_deg = reach_km / dis.KM_PER_DEGREE + 2 * dis.RES_15S
+    halo = float(cfg["river_flow"]["halo_deg"]) if cfg["flow_source"] == WATERGAP3 else 0.0
+    reach_deg = reach_km / dis.KM_PER_DEGREE + 2 * dis.RES_15S + halo
     top = min(float(np.max(np.abs(lat))) + reach_deg, 89.0)
     reach_lon = min(reach_deg / math.cos(math.radians(top)), 180.0)
     west = math.floor((np.min(lon) - reach_lon) / dis.RES_15S) * dis.RES_15S
@@ -317,15 +311,28 @@ def window(lon, lat, cfg):
 
 
 def block(lon, lat, inputs, cfg):
-    """OUTPUT_COLUMNS for the points of one block; a block that fails gets DIL_CODE error (logged)."""
+    """OUTPUT_COLUMNS for the points of one block and the counts of its WaterGAP 3 pins; a block that fails gets
+    DIL_CODE error (logged)."""
     try:
         return block_window(lon, lat, inputs, cfg)
     except Exception:
         logger.exception("option 3: block around %.3f, %.3f failed", float(np.mean(lon)), float(np.mean(lat)))
-        return pd.DataFrame({c: [ERROR if c == "DIL_CODE" else None] * len(lon) for c in OUTPUT_COLUMNS})
+        return pd.DataFrame({c: [ERROR if c == "DIL_CODE" else None] * len(lon) for c in OUTPUT_COLUMNS}), []
 
 
-def block_window(lon, lat, inputs, cfg):
+def flows(dirs, upa, west, north, res, fallback, open_sources, cfg):
+    """Mean flow, lowest month (NaN: not known) and flag per cell: WaterGAP 3 pinned on the window
+    (river_flow), or HydroRIVERS (``fallback`` m³/s per km² x upstream area)."""
+    if cfg["flow_source"] == WATERGAP3:
+        out = rf.flow_window(dirs, upa, west, north, res, _WG, fallback, open_sources, cfg["river_flow"])
+        return out["mean"], out["low"], out["flag"], [out["pins"]]
+    mean = (fallback * upa).astype("float32")
+    return mean, np.full(dirs.shape, np.nan, "float32"), np.full(dirs.shape, rf.HYDRORIVERS, "uint8"), []
+
+
+def frame(lon, lat, cfg):
+    """The window around the points on the 15 arc-second grid: bounds, HydroRIVERS reaches (and their rows in
+    the reach table), lakes, specific discharge, flow directions and land mask."""
     dcfg, grids, table = cfg["discharge"], _GRIDS, _REACHES
     west, south, east, north = window(lon, lat, cfg)
     col15, row15 = round((west + 180) / dis.RES_15S), round((90 - north) / dis.RES_15S)
@@ -335,82 +342,179 @@ def block_window(lon, lat, inputs, cfg):
     rows = dis.reach_rows(table, rivers["HYRIV_ID"].to_numpy(dtype="int64"))
     rivers, rows = rivers[rows >= 0].reset_index(drop=True), rows[rows >= 0]
     lakes = pyogrio.read_dataframe(cfg["lakes"], bbox=bbox, columns=["Hylak_id"]) if cfg["lakes"] else None
-    q15 = specific_discharge(west, north, w15, h15, rivers, rows, cfg)
-    dir15 = grids[("dir", "15s")].read(col15, row15, w15, h15)
-    msk15 = grids[("msk", "15s")].read(col15, row15, w15, h15)
-    lat15 = north - (np.arange(h15) + 0.5) * dis.RES_15S
+    return {"west": west, "south": south, "east": east, "north": north, "col15": col15, "row15": row15,
+            "w15": w15, "h15": h15, "rivers": rivers, "rows": rows, "lakes": lakes,
+            "q15": specific_discharge(w15, h15, west, north, rivers, rows),
+            "dir15": grids[("dir", "15s")].read(col15, row15, w15, h15),
+            "msk15": grids[("msk", "15s")].read(col15, row15, w15, h15)}  # fmt: skip
 
+
+def lake_mask(lakes, shape, west, north, res):
+    if lakes is None or not len(lakes):
+        return np.zeros(shape, bool)
+    return rasterize(((g, 1) for g in lakes.geometry), out_shape=shape, transform=from_origin(west, north, res, res),
+                     fill=0, dtype="uint8") > 0  # fmt: skip
+
+
+def grid_3s(fr, cfg):
+    """The 3 arc-second grid of the window (HydroSHEDS; MERIT Hydro north of ``merit_from_lat`` when its tiles
+    are there) with its flows; None where it has no data."""
+    f = dis.FACTOR
+    west, north, h15, w15 = fr["west"], fr["north"], fr["h15"], fr["w15"]
+    shape = (h15 * f, w15 * f)
+    ocean15 = np.repeat(np.repeat(fr["dir15"] == dis.NODATA_DIR, f, axis=0), f, axis=1)
+    merit = (
+        _MERIT is not None and fr["north"] > float(cfg["river_flow"]["merit_from_lat"])
+        and _MERIT.covers(fr["west"], fr["south"], fr["east"], fr["north"])
+    )  # fmt: skip
+    if merit:
+        dirs3, msk3, upa, sea, missing = _MERIT.read(fr["col15"] * f, fr["row15"] * f, w15 * f, h15 * f)
+        name = MERIT
+    else:
+        grids = _GRIDS
+        dirs3 = grids[("dir", "3s")].read(fr["col15"] * f, fr["row15"] * f, w15 * f, h15 * f)
+        if not (dirs3 != dis.NODATA_DIR).any():
+            return None
+        msk3 = grids[("msk", "3s")].read(fr["col15"] * f, fr["row15"] * f, w15 * f, h15 * f)
+        acc3 = grids[("acc", "3s")].read(fr["col15"] * f, fr["row15"] * f, w15 * f, h15 * f)
+        lat3 = north - (np.arange(shape[0]) + 0.5) * dis.RES_3S
+        cell_km2 = ((dis.RES_3S * dis.KM_PER_DEGREE) ** 2 * np.cos(np.radians(lat3))).astype("float32")
+        upa = np.where(acc3 == grids[("acc", "3s")].nodata, 0, acc3).astype("float32") * cell_km2[:, None]
+        del acc3
+        # the sea: no data at 3 and at 15 arc-seconds (north of 60°N only the 3 arc-second data are missing);
+        # land without data: north of merit_from_lat (elsewhere a 15 arc-second coast cell holds 3 arc-second sea)
+        nodata = dirs3 == dis.NODATA_DIR
+        north_of = (lat3 > float(cfg["river_flow"]["merit_from_lat"]))[:, None]
+        sea, missing = nodata & ocean15, nodata & ~ocean15 & north_of
+        name = "3s"
+    water = np.zeros(shape, "uint8")
+    water[sea] = W_SEA
+    water[(dirs3 == dis.OUTLET) & (msk3 != dis.MSK_INLAND_SINK)] = W_SEA
+    water[lake_mask(fr["lakes"], shape, west, north, dis.RES_3S)] = W_LAKE
+    fallback = np.repeat(np.repeat(fr["q15"], f, axis=0), f, axis=1).astype("float32")
+    near_missing = ndimage.binary_dilation(missing, np.ones((3, 3), bool)) & (dirs3 != dis.NODATA_DIR)
+    q, low, flag, pins = flows(dirs3, upa, west, north, dis.RES_3S, fallback, near_missing, cfg)
+    return {"name": name, "res": dis.RES_3S, "dirs": dirs3, "msk": msk3, "upa": upa, "q": q, "low": low,
+            "flag": flag, "water": water, "channel": upa >= float(cfg["min_upstream_km2"]),
+            "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_3S, "pins": pins}  # fmt: skip
+
+
+def grid_15s(fr, cfg):
+    """The 15 arc-second grid of the window, on which HydroRIVERS was drawn: a channel is a cell with a reach;
+    flows: WaterGAP 3 pinned on it (pins on reach cells, their upstream area UPLAND_SKM), or the reach's
+    DIS_AV_CMS."""
+    table, rows, west, north = _REACHES, fr["rows"], fr["west"], fr["north"]
+    shape = (fr["h15"], fr["w15"])
+    reach15 = np.zeros(shape, "int32")
+    if len(rows):
+        order = np.argsort(table["end"][rows], kind="stable")
+        reach15 = rasterize(((fr["rivers"].geometry.iloc[k], k + 1) for k in order), out_shape=shape,
+                            transform=from_origin(west, north, dis.RES_15S, dis.RES_15S), fill=0, dtype="int32")  # fmt: skip
+    on = reach15 > 0
+    pick = np.maximum(reach15 - 1, 0)
+    water15 = np.zeros(shape, "uint8")
+    water15[fr["dir15"] == dis.NODATA_DIR] = W_SEA
+    water15[(fr["dir15"] == dis.OUTLET) & (fr["msk15"] != dis.MSK_INLAND_SINK)] = W_SEA
+    water15[lake_mask(fr["lakes"], shape, west, north, dis.RES_15S)] = W_LAKE
+    if cfg["flow_source"] == WATERGAP3:
+        upa15 = np.where(on, table["end"][rows][pick] if len(rows) else 0.0, 0.0)
+        q, low, flag, pins = flows(fr["dir15"], upa15, west, north, dis.RES_15S, fr["q15"], None, cfg)
+    else:
+        q = np.where(on, table["dis"][rows][pick] if len(rows) else 0.0, 0.0)
+        low, flag, pins = np.full(shape, np.nan), np.full(shape, rf.HYDRORIVERS, "uint8"), []
+    return {"name": "15s", "res": dis.RES_15S, "dirs": fr["dir15"], "msk": fr["msk15"], "upa": None, "q": q,
+            "low": low, "flag": flag, "water": water15, "channel": on,
+            "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_15S, "pins": pins}  # fmt: skip
+
+
+def block_window(lon, lat, inputs, cfg):
+    fr = frame(lon, lat, cfg)
+    west, north = fr["west"], fr["north"]
     n = len(lon)
     found = {"code": np.full(n, NO_DATA, dtype=object), "water": np.full(n, NONE, dtype=object),
              "lon": np.full(n, np.nan), "lat": np.full(n, np.nan), "km": np.full(n, np.nan),
-             "q": np.full(n, np.nan), "upa": np.full(n, np.nan), "grid": np.full(n, None, dtype=object)}  # fmt: skip
+             "q": np.full(n, np.nan), "low": np.full(n, np.nan), "flow": np.full(n, None, dtype=object),
+             "upa": np.full(n, np.nan), "grid": np.full(n, None, dtype=object)}  # fmt: skip
+    pins = []
 
-    def store(idx, out, grid, west_, north_):
+    def store(idx, out, grid):
         done = np.flatnonzero(out["state"] != OFF_DATA)
         at = idx[done]
         rr, cc = out["r"][done], out["c"][done]
         found["code"][at], found["water"][at], found["km"][at] = out["code"][done], out["water"][done], out["km"][done]
-        found["lon"][at] = west_ + (cc + 0.5) * grid["res"]
-        found["lat"][at] = north_ - (rr + 0.5) * grid["res"]
-        found["q"][at] = grid["q"][rr, cc]
+        found["lon"][at] = west + (cc + 0.5) * grid["res"]
+        found["lat"][at] = north - (rr + 0.5) * grid["res"]
+        found["q"][at], found["low"][at] = grid["q"][rr, cc], grid["low"][rr, cc]
+        found["flow"][at] = [rf.FLAGS[int(k)] for k in grid["flag"][rr, cc]]
         found["upa"][at] = grid["upa"][rr, cc] if grid["upa"] is not None else np.nan
         found["grid"][at] = grid["name"]
 
     todo = np.arange(n)
-    f = dis.FACTOR
-    dirs3 = grids[("dir", "3s")].read(col15 * f, row15 * f, w15 * f, h15 * f)
-    if (dirs3 != dis.NODATA_DIR).any():
-        msk3 = grids[("msk", "3s")].read(col15 * f, row15 * f, w15 * f, h15 * f)
-        acc3 = grids[("acc", "3s")].read(col15 * f, row15 * f, w15 * f, h15 * f)
-        lat3 = north - (np.arange(h15 * f) + 0.5) * dis.RES_3S
-        cell_km2 = (dis.RES_3S * dis.KM_PER_DEGREE) ** 2 * np.cos(np.radians(lat3))
-        upa = np.where(acc3 == grids[("acc", "3s")].nodata, 0, acc3).astype("float32") * cell_km2[:, None].astype(
-            "float32"
-        )
-        del acc3
-        q3 = np.repeat(np.repeat(q15, f, axis=0), f, axis=1).astype("float32") * upa
-        # the sea: no data at 3 and at 15 arc-seconds (north of 60°N only the 3 arc-second data are missing)
-        ocean15 = np.repeat(np.repeat(dir15 == dis.NODATA_DIR, f, axis=0), f, axis=1)
-        water = np.zeros(dirs3.shape, "uint8")
-        water[(dirs3 == dis.NODATA_DIR) & ocean15] = W_SEA
-        del ocean15
-        water[(dirs3 == dis.OUTLET) & (msk3 != dis.MSK_INLAND_SINK)] = W_SEA
-        if lakes is not None and len(lakes):
-            water[rasterize(((g, 1) for g in lakes.geometry), out_shape=dirs3.shape,
-                            transform=from_origin(west, north, dis.RES_3S, dis.RES_3S), fill=0, dtype="uint8") > 0] = W_LAKE  # fmt: skip
-        grid = {"name": "3s", "res": dis.RES_3S, "dirs": dirs3, "msk": msk3, "upa": upa, "q": q3, "water": water,
-                "channel": upa >= float(cfg["min_upstream_km2"]), "lat": lat3}  # fmt: skip
+    grid = grid_3s(fr, cfg)
+    if grid is not None:
+        pins += grid["pins"]
         out = find(lon, lat, inputs, grid, west, north, cfg)
-        store(np.arange(n), out, grid, west, north)
+        store(np.arange(n), out, grid)
         todo = np.flatnonzero(out["state"] == OFF_DATA)
-        del grid, dirs3, msk3, upa, q3, water
-    if todo.size:  # north of 60°N, or the path left the 3 arc-second data: the 15 arc-second grid
-        reach15 = np.zeros((h15, w15), "int32")
-        if len(rows):
-            order = np.argsort(table["end"][rows], kind="stable")
-            reach15 = rasterize(((rivers.geometry.iloc[k], k + 1) for k in order), out_shape=(h15, w15),
-                                transform=from_origin(west, north, dis.RES_15S, dis.RES_15S), fill=0, dtype="int32")  # fmt: skip
-        dis15 = np.where(reach15 > 0, table["dis"][rows][np.maximum(reach15 - 1, 0)] if len(rows) else 0, 0.0)
-        water15 = np.zeros((h15, w15), "uint8")
-        water15[dir15 == dis.NODATA_DIR] = W_SEA
-        water15[(dir15 == dis.OUTLET) & (msk15 != dis.MSK_INLAND_SINK)] = W_SEA
-        if lakes is not None and len(lakes):
-            water15[rasterize(((g, 1) for g in lakes.geometry), out_shape=(h15, w15),
-                              transform=from_origin(west, north, dis.RES_15S, dis.RES_15S), fill=0, dtype="uint8") > 0] = W_LAKE  # fmt: skip
-        grid = {"name": "15s", "res": dis.RES_15S, "dirs": dir15, "msk": msk15, "upa": None, "q": dis15,
-                "water": water15, "channel": reach15 > 0, "lat": lat15}  # fmt: skip
+        del grid
+    if todo.size:  # north of 60°N without MERIT, or the path left the 3 arc-second data: the 15 arc-second grid
+        grid = grid_15s(fr, cfg)
+        pins += grid["pins"]
         sub = {k: v[todo] for k, v in inputs.items()}
         out = find(lon[todo], lat[todo], sub, grid, west, north, cfg)
-        store(todo, out, grid, west, north)
+        store(todo, out, grid)
     w, qmin = inputs["w"], inputs["qmin"]
     river = found["water"] == RIVER
+    at_water = np.isin(found["water"], [LAKE, SEA])
     with np.errstate(divide="ignore", invalid="ignore"):
         df = np.where(river & (w > 0), (np.nan_to_num(found["q"]) + w) / w, np.nan)
-    q_out = np.where(np.isin(found["water"], [LAKE, SEA]), np.nan, found["q"])
-    return pd.DataFrame({"DIL_CODE": found["code"], "DIL_WATER": found["water"], "DIL_LON": found["lon"],
-                         "DIL_LAT": found["lat"], "DIL_PATH_KM": np.round(found["km"], 3), "DIL_Q": q_out,
-                         "DIL_UPA": found["upa"], "DIL_W": w, "DIL_QMIN": qmin, "DIL_DF": df,
-                         "DIL_GRID": found["grid"]})  # fmt: skip
+        df_low = np.where(river & (w > 0) & np.isfinite(found["low"]), (found["low"] + w) / w, np.nan)
+    rows = pd.DataFrame({"DIL_CODE": found["code"], "DIL_WATER": found["water"], "DIL_LON": found["lon"],
+                         "DIL_LAT": found["lat"], "DIL_PATH_KM": np.round(found["km"], 3),
+                         "DIL_Q": np.where(at_water, np.nan, found["q"]),
+                         "DIL_Q_LOW": np.where(at_water, np.nan, found["low"]), "DIL_UPA": found["upa"],
+                         "DIL_W": w, "DIL_QMIN": qmin, "DIL_DF": df, "DIL_DF_LOW": df_low,
+                         "DIL_FLOW": np.where(at_water, None, found["flow"]), "DIL_GRID": found["grid"]})  # fmt: skip
+    return rows, pins
+
+
+def flows_block(lon, lat, cfg):
+    """Flow (mean, lowest month, flag, grid) at points of one block: on the grid's cell with the largest upstream
+    area within ``snap_cells`` of the point (3 arc-seconds, MERIT; 15 arc-seconds: the nearest reach cell)."""
+    fr = frame(lon, lat, cfg)
+    n, k = len(lon), int(cfg["river_flow"]["snap_cells"])
+    out = {"q": np.full(n, np.nan), "low": np.full(n, np.nan), "flow": np.full(n, None, dtype=object),
+           "grid": np.full(n, None, dtype=object)}  # fmt: skip
+    todo = np.arange(n)
+    for build in (grid_3s, grid_15s):
+        if not todo.size:
+            break
+        grid = build(fr, cfg)
+        if grid is None:
+            continue
+        res, dirs = grid["res"], grid["dirs"]
+        r = np.floor((fr["north"] - lat[todo]) / res).astype(int)
+        c = np.floor((lon[todo] - fr["west"]) / res).astype(int)
+        score = grid["upa"] if grid["upa"] is not None else np.where(grid["channel"], grid["q"], -1.0)
+        score = np.where(dirs == dis.NODATA_DIR, -np.inf, score)
+        done = []
+        for j, (rr, cc) in enumerate(zip(r, c)):
+            r0, r1, c0, c1 = (
+                max(rr - k, 0),
+                min(rr + k + 1, dirs.shape[0]),
+                max(cc - k, 0),
+                min(cc + k + 1, dirs.shape[1]),
+            )
+            part = score[r0:r1, c0:c1]
+            if not part.size or not np.isfinite(part.max()):
+                continue
+            pr, pc = np.unravel_index(int(np.argmax(part)), part.shape)
+            i = todo[j]
+            out["q"][i], out["low"][i] = grid["q"][r0 + pr, c0 + pc], grid["low"][r0 + pr, c0 + pc]
+            out["flow"][i], out["grid"][i] = rf.FLAGS[int(grid["flag"][r0 + pr, c0 + pc])], grid["name"]
+            done.append(j)
+        todo = np.delete(todo, done)
+    return pd.DataFrame(out)
 
 
 # --------------------------------------------------------------------------- #
@@ -418,37 +522,87 @@ def block_window(lon, lat, inputs, cfg):
 # --------------------------------------------------------------------------- #
 def assign_dilution(plants, cfg):
     """OUTPUT_COLUMNS for every plant (GeoDataFrame with ISO_2 and the ``size_column``, ``category_column``,
-    ``footprint_area_column``), index as ``plants``. ``cfg``: section discharge_dilution with the section
-    discharge as ``cfg["discharge"]``. Blocks of ``block_deg`` degrees run in processes."""
-    global _GRIDS, _REACHES
-    dcfg = cfg["discharge"]
-    os.environ["GDAL_CACHEMAX"] = str(int(dcfg["gdal_cache_mb"]))
+    ``footprint_area_column``), index as ``plants``. ``cfg``: section discharge_dilution with the sections
+    discharge and river_flow as ``cfg["discharge"]``, ``cfg["river_flow"]``. Blocks of ``block_deg`` degrees run
+    in processes."""
     pts = plants.geometry.to_crs(4326)
     inputs = plant_inputs(plants, cfg)
-    run_cfg = {**cfg, "lakes": lakes_file(cfg)}
-    _GRIDS, _REACHES = dis.lattices(dcfg), dis.reach_table(dcfg)
+    run_cfg = setup(cfg)
     valid = (pts.notna() & ~pts.is_empty).to_numpy()
     lon, lat = np.full(len(pts), np.nan), np.full(len(pts), np.nan)
     lon[valid], lat[valid] = pts[valid].x.to_numpy(), pts[valid].y.to_numpy()
-    size = float(cfg["block_deg"])
-    where = np.flatnonzero(valid)
-    blocks = pd.DataFrame({"x": np.floor(lon[where] / size), "y": np.floor(lat[where] / size), "pos": where})
-    positions = {key: group["pos"].to_numpy() for key, group in blocks.groupby(["x", "y"])}
+    positions = blocks(lon, lat, valid, float(cfg["block_deg"]))
     columns = {k: inputs[k].to_numpy() for k in ("w", "qmin", "cap", "heavy", "foot_km")}
     tasks = {
         key: (lon[pos], lat[pos], {k: v[pos] for k, v in columns.items()}, run_cfg) for key, pos in positions.items()
     }
-    logger.info("option 3: %d plants in %d blocks of %g degrees (flow: %s, lakes: %s)", len(where), len(tasks), size,
-                cfg["flow_source"], run_cfg["lakes"])  # fmt: skip
+    logger.info("option 3: %d plants in %d blocks of %g degrees (flow: %s, lakes: %s)", int(valid.sum()), len(tasks),
+                float(cfg["block_deg"]), cfg["flow_source"], run_cfg["lakes"])  # fmt: skip
     executor = partial(ProcessPoolExecutor, mp_context=multiprocessing.get_context("fork"))
     results = run_with_retry(block, tasks, default_cpu_workers(), "option 3", executor_cls=executor)
     out = pd.DataFrame({c: pd.Series([None] * len(pts), dtype=object) for c in OUTPUT_COLUMNS})
     out["DIL_CODE"], out["DIL_WATER"] = NO_DATA, NONE
-    for key, df in results.items():
+    pins = []
+    for key, (df, block_pins) in results.items():
         out.iloc[positions[key], :] = df[OUTPUT_COLUMNS].astype(object).to_numpy()
-    for c in ("DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_Q", "DIL_UPA", "DIL_W", "DIL_QMIN", "DIL_DF"):
+        pins += block_pins
+    for c in NUMERIC:
         out[c] = pd.to_numeric(out[c], errors="coerce").astype(float)
     out["DIL_W"], out["DIL_QMIN"] = inputs["w"].to_numpy(), inputs["qmin"].to_numpy()
     out.index = plants.index
-    logger.info("option 3 codes: %s", out["DIL_CODE"].value_counts().to_dict())
+    logger.info("option 3 codes: %s; flow at the outfalls: %s; grids: %s", out["DIL_CODE"].value_counts().to_dict(),
+                out["DIL_FLOW"].value_counts().to_dict(), out["DIL_GRID"].value_counts().to_dict())  # fmt: skip
+    if pins:
+        logger.info("WaterGAP 3 pins (all windows): %s", rf.pin_summary(pins))
     return out
+
+
+def setup(cfg):
+    """Rasters, reach table, WaterGAP 3 and MERIT Hydro for the worker processes (fork); the settings with the
+    lakes file."""
+    global _GRIDS, _REACHES, _WG, _MERIT
+    dcfg, rcfg = cfg["discharge"], cfg["river_flow"]
+    os.environ["GDAL_CACHEMAX"] = str(int(dcfg["gdal_cache_mb"]))
+    _GRIDS, _REACHES = dis.lattices(dcfg), dis.reach_table(dcfg)
+    _WG = rf.load_watergap(rcfg) if cfg["flow_source"] == WATERGAP3 else None
+    _MERIT = rf.Merit(rcfg["paths"]["merit_dir"])
+    if _MERIT.names:
+        logger.info("MERIT Hydro: %d tiles in %s, used north of %g°N", len(_MERIT.names), rcfg["paths"]["merit_dir"],
+                    float(rcfg["merit_from_lat"]))  # fmt: skip
+    else:
+        logger.info("MERIT Hydro: no tiles in %s; north of %g°N the 15 arc-second grid", rcfg["paths"]["merit_dir"],
+                    float(rcfg["merit_from_lat"]))  # fmt: skip
+        _MERIT = None
+    return {**cfg, "lakes": lakes_file(cfg)}
+
+
+def blocks(lon, lat, valid, size):
+    """{(x, y): positions} of the valid points by block of ``size`` degrees."""
+    where = np.flatnonzero(valid)
+    table = pd.DataFrame({"x": np.floor(lon[where] / size), "y": np.floor(lat[where] / size), "pos": where})
+    return {key: group["pos"].to_numpy() for key, group in table.groupby(["x", "y"])}
+
+
+def flows_at(lon, lat, cfg):
+    """Flow at points (arrays): DataFrame q (mean, m³/s), low (lowest month), flow (flag), grid; NaN / None where
+    no grid has data. ``cfg`` as for assign_dilution; call ``setup`` first."""
+    lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+    valid = np.isfinite(lon) & np.isfinite(lat)
+    positions = blocks(lon, lat, valid, float(cfg["block_deg"]))
+    tasks = {key: (lon[pos], lat[pos], cfg) for key, pos in positions.items()}
+    executor = partial(ProcessPoolExecutor, mp_context=multiprocessing.get_context("fork"))
+    results = run_with_retry(flows_block_safe, tasks, default_cpu_workers(), "flows at points", executor_cls=executor)
+    out = pd.DataFrame({"q": np.full(lon.size, np.nan), "low": np.full(lon.size, np.nan),
+                        "flow": np.full(lon.size, None, dtype=object), "grid": np.full(lon.size, None, dtype=object)})  # fmt: skip
+    for key, df in results.items():
+        out.iloc[positions[key], :] = df[["q", "low", "flow", "grid"]].astype(object).to_numpy()
+    out["q"], out["low"] = pd.to_numeric(out["q"]).astype(float), pd.to_numeric(out["low"]).astype(float)
+    return out
+
+
+def flows_block_safe(lon, lat, cfg):
+    try:
+        return flows_block(lon, lat, cfg)
+    except Exception:
+        logger.exception("flows: block around %.3f, %.3f failed", float(np.mean(lon)), float(np.mean(lat)))
+        return pd.DataFrame({"q": np.nan, "low": np.nan, "flow": None, "grid": None}, index=range(len(lon)))

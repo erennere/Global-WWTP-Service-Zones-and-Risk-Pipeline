@@ -1113,12 +1113,10 @@ discharge_dilution:
   # Path caps by plant size in people: below 2,000 2 km, to 10,000 5 km, to 100,000 10 km, above 20 km
   size_breaks: [2000, 10000, 100000]
   cap_km: [2, 5, 10, 20]
-  # River flow per km²: hydrorivers (DIS_AV_CMS / UPLAND_SKM of the nearest HydroRIVERS reach: WaterGAP 2.2,
-  # downscaled by HydroSHEDS) or watergap (rasters: mean discharge m³/s and upstream area km², e.g. WaterGAP3 at
-  # 5 arc-minutes; nearest cell; '' while not used)
-  flow_source: 'hydrorivers'
-  watergap_q_path: ''
-  watergap_area_path: ''
+  # River flow: hydrorivers (DIS_AV_CMS / UPLAND_SKM of the nearest HydroRIVERS reach, times the cell's upstream
+  # area: WaterGAP 2.2, 1971-2000, natural flow, downscaled by HydroSHEDS) or watergap3 (section river_flow:
+  # WaterGAP 3 pinned on our rivers; HydroRIVERS outside WaterGAP 3)
+  flow_source: 'watergap3'
   # Lakes of HydroLAKES of at least this area are outfalls (downloaded by discharge_truth)
   min_lake_km2: 1
   block_deg: 1
@@ -1127,6 +1125,38 @@ discharge_dilution:
     hydrowaste: '{data_dir}/validation_data/outfalls/hydrowaste/HydroWASTE_v10.zip'
     hydrolakes_zip: '{data_dir}/validation_data/outfalls/hydrolakes/HydroLAKES_polys_v10_shp.zip'
     hydrolakes: '{data_dir}/hydrolakes_min_area.gpkg'
+
+# River flow from WaterGAP 3 on the HydroSHEDS network (wwtp/data_merge/river_flow.py; Eren, 2 Dec 2026): every
+# 5 arc-minute cell's monthly discharge pinned on our river where it leaves the cell, the water gained between
+# pins spread over the land between them. Used by option 3 (discharge_dilution, flow_source watergap3) and by
+# discharge_validation. Outside WaterGAP 3: HydroRIVERS (flagged), so other regions plug in when it runs there.
+river_flow:
+  # Monthly means over these years (empty: every year of the file)
+  years: []
+  # The file says m3 s-1, but its values are m³ per day: the Danube delta reads 622.8 million (7,208 m³/s), the
+  # Rhine near Lobith 276.6 million (3,202 m³/s); in m³/s they would be 3,000 times the Amazon (2 Dec 2026)
+  to_m3s: 1.1574074074074073e-05
+  # Extra margin of every window (degrees): the pins upstream of the window's rivers
+  halo_deg: 0.25
+  # A pin needs this upstream area (km²)
+  min_anchor_km2: 1
+  # A pin is dropped when its flow is below this share of the pins just upstream (WaterGAP 3's river leaves
+  # through another cell), or when its land would gain more than max_runoff_mm_year (WaterGAP 3's large river in
+  # a cell where ours has a creek); checked again max_rounds times
+  keep_loss_share: 0.5
+  max_runoff_mm_year: 3000
+  max_rounds: 4
+  # Flow at a point (validation): the cell with the largest upstream area within this many cells of the point
+  snap_cells: 2
+  # North of this latitude (where HydroSHEDS has no 3 arc-second data) windows use MERIT Hydro (3 arc-seconds,
+  # Yamazaki et al. 2019, CC BY-NC 4.0 as registered by Eren) when its tiles are in paths.merit_dir (any
+  # subfolders; <tile>_dir.tif and <tile>_upa.tif); without them, the 15 arc-second grid as before
+  merit_from_lat: 60
+  paths:
+    data_dir: null
+    # The WaterGAP 3 team's NetCDF (Europe, 2015-2024; Eren's export folder wastewater_contribution, 26 Nov 2026)
+    watergap3: '{data_dir}/watergap3/wastewater_contribution.nc'
+    merit_dir: '{data_dir}/merit_hydro'
 
 # The discharge locations against real, reported outfalls (wwtp/data_merge/discharge_validation.py, rule
 # discharge_validation, run again whenever the release file changes; Eren, 30 Nov 2026): our method at several
@@ -1219,6 +1249,9 @@ discharge_validation:
   radii_km: [0, 1, 2, 5, 10, 20]
   # flow_within_x<factor>: the candidate reach's mean discharge within this factor of the real one
   flow_factor: 2
+  # Size classes of the real outfalls' rivers (HydroRIVERS mean discharge, m³/s) for WaterGAP 3 against HydroRIVERS
+  # (flows.csv)
+  flow_size_breaks: [1, 10, 100]
   paths:
     data_dir: null
     validation_dir: '{data_dir}/validation_data/outfalls'

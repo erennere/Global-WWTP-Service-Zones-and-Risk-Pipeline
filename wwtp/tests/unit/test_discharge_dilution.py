@@ -19,6 +19,7 @@ from shapely.geometry import Point, box
 
 from wwtp.data_merge import discharge as dis
 from wwtp.data_merge import discharge_dilution as dil
+from wwtp.data_merge import river_flow as rf
 from wwtp.starter import load_config
 
 from .test_discharge import NORTH, WEST, _tif, base_world, lat3, lon3, write_world
@@ -27,13 +28,15 @@ pytestmark = pytest.mark.unit
 RATE = 200.0  # L per person and day in the made-up HydroWASTE
 
 
-def setup(tmp_path, d=None, lakes=(), **settings):
+def setup(tmp_path, d=None, lakes=(), land=True, **settings):
     world = list(base_world())
     if d is not None:
         world[0] = d
     dcfg = write_world(tmp_path, *world)
-    land_15s(dcfg)
+    if land:
+        land_15s(dcfg)
     cfg = load_config("discharge_dilution")
+    cfg["flow_source"] = "hydrorivers"
     cfg.update(settings)
     hw = tmp_path / "hw.zip"
     with zipfile.ZipFile(hw, "w") as zf:  # Germany estimated at RATE L per person and day
@@ -51,6 +54,9 @@ def setup(tmp_path, d=None, lakes=(), **settings):
             for f in os.listdir(shp):
                 zf.write(shp / f, f"HydroLAKES_polys_v10_shp/{f}")
     cfg["discharge"] = dcfg
+    rcfg = load_config("river_flow")
+    rcfg["paths"] = {**rcfg["paths"], "watergap3": str(tmp_path / "watergap3.nc"), "merit_dir": str(tmp_path / "merit")}
+    cfg["river_flow"] = rcfg
     return cfg
 
 
@@ -129,3 +135,84 @@ def test_rates_and_size_classes(tmp_path):
     inputs = dil.plant_inputs(plants((0, 0, 1999, 5, 0), (0, 0, 2000, 4, 314.159), (0, 0, np.nan, 2, 0)), cfg)
     assert inputs["cap"].tolist() == [2.0, 5.0, 2.0] and inputs["heavy"].tolist() == [False, True, False]
     assert inputs["foot_km"].iloc[1] == pytest.approx(0.01) and inputs["w"].iloc[2] == 0.0
+
+
+def watergap3_file(path, q_months):
+    """A WaterGAP 3 NetCDF with the one 5 arc-minute cell holding the made-up world (8.0-8.083°E, 49.917-50°N);
+    discharge in m³ per day as the team's file."""
+    import netCDF4
+
+    with netCDF4.Dataset(path, "w") as ds:
+        ds.createDimension("year", 1), ds.createDimension("month", 12), ds.createDimension("cell", 1)
+        ds.createVariable("year", "i4", ("year",))[:] = [2020]
+        ds.createVariable("month", "i4", ("month",))[:] = np.arange(1, 13)
+        ds.createVariable("lat", "f8", ("cell",))[:] = [NORTH - 1 / 24]
+        ds.createVariable("lon", "f8", ("cell",))[:] = [WEST + 1 / 24]
+        q = ds.createVariable("discharge", "f4", ("year", "month", "cell"))
+        q[:] = (np.asarray(q_months, float) * 86400).reshape(1, 12, 1)
+
+
+def test_watergap3_flow_is_pinned_where_the_river_leaves_the_cell(tmp_path):
+    # the sea around the world: all its land drains to M's mouth, the only cell leaving the 5′ cell (the pin)
+    cfg = setup(tmp_path, land=False, flow_source="watergap3")
+    months = 0.2 * (1 + 0.5 * np.sin(np.linspace(0, 2 * np.pi, 12, endpoint=False)))  # 20 km²: 315 mm a year
+    watergap3_file(cfg["river_flow"]["paths"]["watergap3"], months)
+    run_cfg = dil.setup(cfg)
+    mouth = dil.flows_at([lon3(42), lon3(42) + dis.RES_3S], [lat3(59), lat3(59)], run_cfg)
+    assert mouth["q"].tolist() == pytest.approx([months.mean()] * 2, rel=1e-4)  # the second point snaps onto M
+    assert mouth["low"].tolist() == pytest.approx([months.min()] * 2, rel=1e-4)
+    assert mouth["flow"].tolist() == ["watergap3"] * 2 and mouth["grid"].tolist() == ["3s"] * 2
+    # 10,800 people need 0.1 m³/s: east into M, down M to where half the land has drained to it
+    out = dil.assign_dilution(plants((20, 25, 10_800, 5, 0)), cfg)
+    row = out.iloc[0]
+    assert (row["DIL_CODE"], row["DIL_WATER"], row["DIL_FLOW"]) == (dil.FLOW, dil.RIVER, "watergap3")
+    assert row["DIL_LON"] == pytest.approx(lon3(42)) and 0.1 <= row["DIL_Q"] < months.mean()
+    assert row["DIL_Q_LOW"] / row["DIL_Q"] == pytest.approx(months.min() / months.mean(), rel=1e-4)
+    assert row["DIL_DF_LOW"] < row["DIL_DF"]
+
+
+def test_land_without_data_around_makes_the_flow_open(tmp_path):
+    cfg = setup(tmp_path, flow_source="watergap3")  # land at 15 arc-seconds around: water may come from it
+    cfg["river_flow"]["merit_from_lat"] = 49.0  # as north of 60°N: the 3 arc-second data end, the land does not
+    watergap3_file(cfg["river_flow"]["paths"]["watergap3"], np.full(12, 0.2))
+    row = dil.assign_dilution(plants((10, 2, 1000, 5, 0)), cfg).iloc[0]
+    assert row["DIL_FLOW"] == "watergap3_open" and row["DIL_Q"] > 0  # the gain: HydroRIVERS' (none known)
+
+
+def merit_tile(folder, name, west, north, d, upa):
+    """A (small) MERIT Hydro tile: int8 flow directions, float32 upstream area (km²)."""
+    import rasterio
+
+    folder.mkdir(parents=True, exist_ok=True)
+    t = from_origin(west, north, dis.RES_3S, dis.RES_3S)
+    for layer, arr, dtype, nodata in (("dir", d, "int8", -9), ("upa", upa, "float32", -9999)):
+        with rasterio.open(folder / f"{name}_{layer}.tif", "w", driver="GTiff", width=arr.shape[1],
+                           height=arr.shape[0], count=1, dtype=dtype, crs="EPSG:4326", transform=t,
+                           nodata=nodata) as dst:  # fmt: skip
+            dst.write(arr.astype(dtype), 1)
+
+
+def test_merit_codes_become_hydrosheds_codes(tmp_path):
+    d = np.array([[1, -128, 0], [-1, -9, 64]], np.int8)
+    upa = np.array([[1.0, 2.0, 3.0], [4.0, -9999, 5.0]], np.float32)
+    merit_tile(tmp_path / "merit" / "dir_n60e000", "n60e010", 10.0, 60.0 + 2 * dis.RES_3S, d, upa)
+    m = rf.Merit(str(tmp_path / "merit"))
+    col, row = round(190 / dis.RES_3S), round((90 - 60 - 2 * dis.RES_3S) / dis.RES_3S)
+    dirs, msk, area, sea, missing = m.read(col - 1, row, 4, 2)  # one column west of the tile: no tile there
+    assert dirs.tolist() == [[255, 1, 128, 0], [255, 0, 255, 64]]
+    assert msk[1, 1] == dis.MSK_INLAND_SINK and sea.tolist() == [[False] * 4, [False, False, True, False]]
+    assert missing[:, 0].all() and not missing[:, 1:].any() and area[1, 2] == 0 and area[0, 3] == 3.0
+
+
+def test_north_of_60_degrees_option_3_traces_on_merit(tmp_path):
+    cfg = setup(tmp_path)
+    d = np.full((40, 40), 4, np.int8)  # everything south to row 39, the coast (river mouths)
+    d[39, :] = 0
+    upa = np.tile(np.arange(1, 41, dtype=np.float32)[:, None] * 0.5, (1, 40))
+    merit_tile(tmp_path / "merit", "n60e010", 10.0, 60.5, d, upa)
+    lat = 60.5 - 5.5 * dis.RES_3S
+    pts = gpd.GeoDataFrame({"ISO_2": ["NO"], "2024_zonal_sum": [100], "category_number": [5], "total_area": [0]},
+                           geometry=[Point(10.0 + 20.5 * dis.RES_3S, lat)], crs=4326)  # fmt: skip
+    row = dil.assign_dilution(pts, cfg).iloc[0]
+    assert row["DIL_GRID"] == dil.MERIT and row["DIL_LON"] == pytest.approx(10.0 + 20.5 * dis.RES_3S)
+    assert row["DIL_CODE"] in (dil.FLOW, dil.BANK, dil.LAKE_COAST, dil.CAP)

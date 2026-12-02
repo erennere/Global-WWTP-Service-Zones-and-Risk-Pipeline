@@ -26,6 +26,7 @@ dependencies = [
   "networkx",
   "duckdb",
   "pyarrow",
+  "netCDF4",  # river_flow: the WaterGAP 3 team's NetCDF
   "tqdm",
   "requests",
   "pycountry",

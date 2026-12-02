@@ -445,11 +445,16 @@ rule discharge_truth:
     shell: STAGE
 
 
+# Option 3's river flow (section river_flow): the WaterGAP 3 team's NetCDF, copied to the cluster by hand (not
+# downloadable); MERIT Hydro tiles in river_flow.paths.merit_dir are used when they are there.
+WATERGAP3 = ([wf.config("river_flow")["paths"]["watergap3"]]
+             if wf.config("discharge_dilution")["flow_source"] == "watergap3" else [])
 rule discharge_validation:
     """The release's discharge locations against real outfalls (UWWTD, Canada WSER, US ICIS-NPDES): our radii,
-    HydroWASTE, the nearest reach. Runs again whenever the release file changes."""
-    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP
-    output: [f"{DV['output_dir']}/{name}.csv" for name in ("summary", "plants", "sources")]
+    HydroWASTE, the nearest reach, option 3; river flow (WaterGAP 3 at 90 m) at the real outfalls and at every
+    candidate. Runs again whenever the release file changes."""
+    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP, WATERGAP3
+    output: [f"{DV['output_dir']}/{name}.csv" for name in ("summary", "plants", "sources", "flows")]
     params: module="data_merge.discharge_validation", cli=["run"]
     log: wf.log("discharge_validation")
     threads: threads("discharge_validation")

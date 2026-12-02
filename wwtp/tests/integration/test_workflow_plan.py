@@ -26,6 +26,7 @@ def work(tmp_path, monkeypatch):
         wf.stamp("download_pop"),
         wf.config("sweep_validation")["paths"]["eu_ref_filepath"],  # pipeline input of the sweep validation
         wf.config("discharge")["paths"]["rivers"],  # pipeline input of the discharge columns and their validation
+        wf.config("river_flow")["paths"]["watergap3"],  # copied by hand: input of the discharge validation
     ):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, "a").close()
@@ -199,3 +200,28 @@ def test_annotation_context_then_overlay(work):
     result, jobs = _plan(work, "annotation_overlay", "--config", "run_once=annotation_overlay")
     assert result.returncode == 0, result.stderr[-2000:]
     assert jobs == {"download_bing_annotate", "annotation_overlay"}
+
+
+def test_the_validation_reruns_alone_for_the_watergap3_flows(work):
+    """The cluster's state: the validation ran before (its inputs and three outputs exist); then the WaterGAP 3
+    file is copied in by hand and the code asks for flows.csv. Under --rerun-triggers mtime the validation runs
+    again, and only it."""
+    import hashlib
+    import json
+    import time
+
+    rx = wf.config("release_export", wf.release_variant())
+    sources = wf.config("discharge_validation")["sources"]
+    truth = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:8])
+    out = wf.config("discharge_validation")["paths"]["output_dir"]
+    before = [rx["paths"]["release_filepath"], wf.stamp("hydrosheds"), truth] + [
+        f"{out}/{name}.csv" for name in ("summary", "plants", "sources")
+    ]
+    for path in before:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+    time.sleep(1.1)
+    os.utime(wf.config("river_flow")["paths"]["watergap3"])  # copied in after the last run
+    result, jobs = _plan(work, "discharge_validation", "--rerun-triggers", "mtime")
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert jobs == {"discharge_validation"}

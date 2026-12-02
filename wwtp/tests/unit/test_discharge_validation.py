@@ -32,7 +32,10 @@ def setup(tmp_path, radii=(0, 1, 10)):
                     "output_dir": str(tmp_path / "out")}  # fmt: skip
     cfg["discharge"] = dcfg
     land_15s(dcfg)
-    cfg["dilution"] = load_config("discharge_dilution") | {"discharge": dcfg}
+    rcfg = load_config("river_flow")
+    rcfg["paths"] = {**rcfg["paths"], "watergap3": str(tmp_path / "wg3.nc"), "merit_dir": str(tmp_path / "merit")}
+    cfg["dilution"] = load_config("discharge_dilution") | {"discharge": dcfg, "river_flow": rcfg,
+                                                           "flow_source": "hydrorivers"}  # fmt: skip
     cfg["dilution"]["paths"] = {**cfg["dilution"]["paths"], "hydrowaste": cfg["paths"]["hydrowaste"],
                                 "hydrolakes_zip": str(tmp_path / "lakes.zip"), "hydrolakes": str(tmp_path / "lakes.gpkg")}  # fmt: skip
     plants = [  # cell (row, col), uwwCode, SOURCE_DS, SOURCE_ID, HW_WASTE_ID
@@ -125,6 +128,11 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
         by.loc[("dilution", 0), "relation"] == "same reach" and by.loc[("dilution", 0), "dilution_code"] == "flow_path"
     )
     assert by.loc[("mixed", 0), "relation"] == "same reach"  # the nearest reach (T), not the sea
+    # river flow at the real outfall and at the candidate's point (HydroRIVERS here: q of T x upstream area)
+    assert by.loc[("radius_0km", 0), "q_wg3_true"] > 0 and by.loc[("radius_0km", 0), "wg3_flow_true"] == "hydrorivers"
+    assert by.loc[("radius_0km", 0), "wg3_flow_log10"] < by.loc[("radius_10km", 0), "wg3_flow_log10"]  # T vs M
+    flows_csv = pd.read_csv(os.path.join(cfg["paths"]["output_dir"], "flows.csv"))
+    assert flows_csv.loc[0, "hydrorivers_m3s"] == "all" and flows_csv.loc[0, "outfalls"] >= 2
     assert 4 not in plants["WASTE_ID"].tolist()  # no real outfall: not measured
     # United States: linked through the permit holder's location; only its external outfall with feature coordinates
     us = plants[(plants["candidate"] == "radius_0km") & (plants["WASTE_ID"] == 5)]
@@ -161,9 +169,7 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
     assert lines.loc["outfalls.zip", "plants_linked"] == 1 and lines.loc["wser.csv", "plants_linked"] == 1
     assert lines.loc["outfalls.zip", "too_far"] == 1 and "002" not in set(plants["outfall"])  # the sign slip
     assert lines.loc["hw.zip", "status"] == "used"
-    assert lines.loc["lakes.zip", "status"].startswith(
-        "not downloaded"
-    )  # option 3 ran without lakes
+    assert lines.loc["lakes.zip", "status"].startswith("not downloaded")  # option 3 ran without lakes
     assert "flow_path" in set(summary.loc[summary["group"] == "option 3 code", "value"])
     assert set(plants.loc[plants["source"] == "CA_WSER", "outfall"]) == {"Point of Entry"}
     assert lines.loc["wser.csv", "outfalls"] == 2  # 4711's point of entry, 4712's final discharge point

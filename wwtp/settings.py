@@ -517,9 +517,7 @@ class DischargeDilution(Section):
     heavy_q_m3s: NonNegativeFloat
     size_breaks: list[PositiveFloat] = Field(min_length=1)
     cap_km: list[PositiveFloat] = Field(min_length=2)
-    flow_source: Literal["hydrorivers", "watergap"]
-    watergap_q_path: str
-    watergap_area_path: str
+    flow_source: Literal["hydrorivers", "watergap3"]
     min_lake_km2: NonNegativeFloat
     block_deg: PositiveFloat
     paths: Paths
@@ -532,8 +530,28 @@ class DischargeDilution(Section):
             raise ValueError("size_breaks must be ascending")
         if self.per_capita_l_day_range[0] > self.per_capita_l_day_range[1]:
             raise ValueError("per_capita_l_day_range: low above high")
-        if self.flow_source == "watergap" and not (self.watergap_q_path and self.watergap_area_path):
-            raise ValueError("flow_source watergap needs watergap_q_path and watergap_area_path")
+        return self
+
+
+class RiverFlow(Section):
+    """River flow from WaterGAP 3 pinned on the HydroSHEDS network (wwtp/data_merge/river_flow.py)."""
+
+    years: list[int]
+    to_m3s: PositiveFloat
+    halo_deg: NonNegativeFloat
+    min_anchor_km2: NonNegativeFloat
+    keep_loss_share: Fraction
+    max_runoff_mm_year: PositiveFloat
+    max_rounds: PositiveInt
+    snap_cells: NonNegativeInt
+    merit_from_lat: Annotated[float, Field(ge=-90, le=90)]
+    paths: Paths
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        missing = {"watergap3", "merit_dir"} - set(self.paths)
+        if missing:
+            raise ValueError(f"paths needs {sorted(missing)}")
         return self
 
 
@@ -578,6 +596,7 @@ class DischargeValidation(Section):
     nearest_reach_max_m: PositiveFloat
     radii_km: list[NonNegativeFloat] = Field(min_length=1)
     flow_factor: Annotated[float, Field(gt=1)]
+    flow_size_breaks: list[PositiveFloat] = Field(min_length=1)
     paths: Paths
 
     @model_validator(mode="after")
@@ -1241,6 +1260,7 @@ SECTIONS: dict[str, type[Section]] = {
     "release_export": ReleaseExport,
     "discharge": Discharge,
     "discharge_dilution": DischargeDilution,
+    "river_flow": RiverFlow,
     "discharge_validation": DischargeValidation,
     "create_rasters": CreateRasters,
     "find_unserved_pop": FindUnservedPop,
