@@ -556,6 +556,7 @@ class RiverFlow(Section):
     snap_reach_m: PositiveFloat
     snap_cells: NonNegativeInt
     north_from_lat: Annotated[float, Field(ge=-90, le=90)]
+    tiles_from_missing_share: Fraction
     north_window_deg: PositiveFloat
     hydrography90m: Hydrography90m
     check_window_deg: PositiveFloat

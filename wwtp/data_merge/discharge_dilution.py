@@ -28,9 +28,12 @@ For every plant:
    directions, to the first cell with Q >= Q_min (flow_path), a lake or the sea (lake_or_coast), or an inland
    sink (sink), at most the path cap of the plant's size class (``size_breaks``, ``cap_km``); past the cap,
    the last cell (cap_reached: low dilution, not moved to a distant river).
-7. North of 60°N (river_flow ``north_from_lat``; blocks whose plants all lie north of it): Hydrography90m
+7. North of 60°N (river_flow ``north_from_lat``; blocks whose plants all lie north of it), and where more than
+   river_flow's ``tiles_from_missing_share`` of the window's land lacks HydroSHEDS's 3 arc-second data (north of
+   60°N, or directions without accumulation: Sweden and Norway south of 60°N, north-west Russia): Hydrography90m
    (downloaded by the rule hydrography90m) or MERIT Hydro tiles at 3 arc-seconds when they are there
-   (``paths.north_dir``; upstream areas in km²). Without them, and where the 3 arc-second data end: the same on
+   (``paths.north_dir``; upstream areas routed along their directions). Without them, and where the 3
+   arc-second data end: the same on
    the 15 arc-second grid, on which HydroRIVERS was drawn: a channel is a cell with a reach, its flow WaterGAP 3
    pinned on the reaches (watergap3) or its DIS_AV_CMS (hydrorivers).
 
@@ -83,7 +86,7 @@ W_LAKE, W_SEA = 1, 2
 ACTIVE, AT_FLOW, AT_WATER, AT_SINK, AT_CAP, OFF_DATA = 0, 1, 2, 3, 4, 5
 WATERGAP3 = "watergap3"  # flow_source
 
-# Set before the worker processes start (fork): rasters, reach table, WaterGAP 3, the tiles north of 60°N
+# Set before the worker processes start (fork): rasters, reach table, WaterGAP 3, the 3 arc-second tiles
 _GRIDS, _REACHES, _WG, _NORTH = None, None, None, None
 
 
@@ -360,37 +363,63 @@ def lake_mask(lakes, shape, west, north, res):
                      fill=0, dtype="uint8") > 0  # fmt: skip
 
 
+def hydrosheds_3s(fr, cfg, ocean15):
+    """HydroSHEDS at 3 arc-seconds in the window: dirs, msk, upa (km²), sea, missing (land without directions
+    north of ``north_from_lat``, or with directions but no accumulation) and the share of the land missing;
+    None without any data."""
+    f, grids = dis.FACTOR, _GRIDS
+    north, h15, w15 = fr["north"], fr["h15"], fr["w15"]
+    col, row, width, height = fr["col15"] * f, fr["row15"] * f, w15 * f, h15 * f
+    dirs3 = grids[("dir", "3s")].read(col, row, width, height)
+    if not (dirs3 != dis.NODATA_DIR).any():
+        return None
+    msk3 = grids[("msk", "3s")].read(col, row, width, height)
+    acc3 = grids[("acc", "3s")].read(col, row, width, height)
+    lat3 = north - (np.arange(height) + 0.5) * dis.RES_3S
+    cell_km2 = ((dis.RES_3S * dis.KM_PER_DEGREE) ** 2 * np.cos(np.radians(lat3))).astype("float32")
+    no_acc = acc3 == grids[("acc", "3s")].nodata
+    upa = np.where(no_acc, 0, acc3).astype("float32") * cell_km2[:, None]
+    del acc3
+    # the sea: no data at 3 and at 15 arc-seconds (north of 60°N only the 3 arc-second data are missing); land
+    # without data: north of north_from_lat (elsewhere a 15 arc-second coast cell holds 3 arc-second sea), and
+    # land with directions but no accumulation (Sweden and Norway south of 60°N, north-west Russia: grid_check
+    # of 3 Dec 2026)
+    nodata = dirs3 == dis.NODATA_DIR
+    north_of = (lat3 > float(cfg["river_flow"]["north_from_lat"]))[:, None]
+    sea = nodata & ocean15
+    missing = (nodata & ~ocean15 & north_of) | (~nodata & no_acc)
+    share = float(missing.sum()) / max(int((~ocean15).sum()), 1)
+    return {"dirs": dirs3, "msk": msk3, "upa": upa, "sea": sea, "missing": missing, "missing_share": share}
+
+
 def grid_3s(fr, cfg):
-    """The 3 arc-second grid of the window (HydroSHEDS; when every point of the block lies north of
-    ``north_from_lat`` the tiles there, Hydrography90m or MERIT Hydro) with its flows; None where it has no
-    data."""
+    """The 3 arc-second grid of the window with its flows; None where it has no data. HydroSHEDS, or the tiles
+    in river_flow's ``north_dir`` (Hydrography90m, MERIT Hydro) when every point of the block lies north of
+    ``north_from_lat`` or more than ``tiles_from_missing_share`` of HydroSHEDS's land is missing there (and a
+    tile covers the window). On the tiles the upstream area is the one of their flow directions (river_flow.
+    routed_upa): Hydrography90m's own accumulation follows several directions per cell."""
     f = dis.FACTOR
     west, north, h15, w15 = fr["west"], fr["north"], fr["h15"], fr["w15"]
     shape = (h15 * f, w15 * f)
     ocean15 = np.repeat(np.repeat(fr["dir15"] == dis.NODATA_DIR, f, axis=0), f, axis=1)
-    north_grid = (
-        _NORTH is not None and fr["lat_min"] >= float(cfg["river_flow"]["north_from_lat"])
-        and _NORTH.covers(fr["west"], fr["south"], fr["east"], fr["north"])
-    )  # fmt: skip
-    if north_grid:
-        dirs3, msk3, upa, sea, missing, name = _NORTH.read(fr["col15"] * f, fr["row15"] * f, w15 * f, h15 * f)
-    else:
-        grids = _GRIDS
-        dirs3 = grids[("dir", "3s")].read(fr["col15"] * f, fr["row15"] * f, w15 * f, h15 * f)
-        if not (dirs3 != dis.NODATA_DIR).any():
+    rcfg = cfg["river_flow"]
+    tiles = _NORTH is not None and _NORTH.covers(fr["west"], fr["south"], fr["east"], fr["north"])
+    hs = None
+    if not (tiles and fr["lat_min"] >= float(rcfg["north_from_lat"])):
+        hs = hydrosheds_3s(fr, cfg, ocean15)
+        if hs is None and not tiles:
             return None
-        msk3 = grids[("msk", "3s")].read(fr["col15"] * f, fr["row15"] * f, w15 * f, h15 * f)
-        acc3 = grids[("acc", "3s")].read(fr["col15"] * f, fr["row15"] * f, w15 * f, h15 * f)
-        lat3 = north - (np.arange(shape[0]) + 0.5) * dis.RES_3S
-        cell_km2 = ((dis.RES_3S * dis.KM_PER_DEGREE) ** 2 * np.cos(np.radians(lat3))).astype("float32")
-        upa = np.where(acc3 == grids[("acc", "3s")].nodata, 0, acc3).astype("float32") * cell_km2[:, None]
-        del acc3
-        # the sea: no data at 3 and at 15 arc-seconds (north of 60°N only the 3 arc-second data are missing);
-        # land without data: north of north_from_lat (elsewhere a 15 arc-second coast cell holds 3 arc-second sea)
-        nodata = dirs3 == dis.NODATA_DIR
-        north_of = (lat3 > float(cfg["river_flow"]["north_from_lat"]))[:, None]
-        sea, missing = nodata & ocean15, nodata & ~ocean15 & north_of
-        name = "3s"
+        if hs is not None and (not tiles or hs["missing_share"] <= float(rcfg["tiles_from_missing_share"])):
+            dirs3, msk3, upa, sea, missing, name = hs["dirs"], hs["msk"], hs["upa"], hs["sea"], hs["missing"], "3s"
+        else:
+            hs = None
+    if hs is None:  # with a ring of one cell: the water coming in
+        dirs3, msk3, own, sea, missing, name = _NORTH.read(fr["col15"] * f - 1, fr["row15"] * f - 1, w15 * f + 2,
+                                                           h15 * f + 2)  # fmt: skip
+        upa = rf.routed_upa(dirs3, own, north + dis.RES_3S, dis.RES_3S)
+        inner = (slice(1, -1), slice(1, -1))
+        dirs3, msk3, sea, missing = dirs3[inner], msk3[inner], sea[inner], missing[inner]
+        del own
     water = np.zeros(shape, "uint8")
     water[sea] = W_SEA
     water[(dirs3 == dis.OUTLET) & (msk3 != dis.MSK_INLAND_SINK)] = W_SEA

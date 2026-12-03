@@ -25,9 +25,12 @@ arc-second one. No runoff, flow directions or upstream areas of WaterGAP 3 are n
    pin (open or not). Mean of the months, and the lowest month of that flow (the river's driest month, not the
    sum of the driest months of its tributaries).
 
-North of 60°N (no HydroSHEDS at 3 arc-seconds) option 3 reads 3 arc-second tiles (``NorthTiles``): Hydrography90m,
+North of 60°N (no HydroSHEDS at 3 arc-seconds), and where HydroSHEDS lacks its 3 arc-second accumulation (Sweden
+and Norway south of 60°N, north-west Russia), option 3 reads 3 arc-second tiles (``NorthTiles``): Hydrography90m,
 downloaded for the release's plants there (``python -m wwtp.data_merge.river_flow download``, rule hydrography90m on
-the login node), or MERIT Hydro tiles put into ``paths.north_dir`` by hand.
+the login node), or MERIT Hydro tiles put into ``paths.north_dir`` by hand. Their upstream area is routed along
+their own flow directions (``routed_upa``). ``python -m wwtp.data_merge.river_flow check`` compares the grids'
+directions with their accumulation around ``check_points``.
 
 Outside WaterGAP 3 the caller's specific discharge (``fallback``, m³/s per km²: HydroRIVERS) times the cell's
 upstream area (``upa``), passed on downhill into WaterGAP 3's land; no low flow there. Flag per cell (``FLAGS``): watergap3, watergap3_open (water from land
@@ -251,11 +254,27 @@ def h90_guess(tile):
     return west, north - 20, west + 20, north
 
 
-def needed_windows(points, cfg):
-    """Windows (west, south, east, north) around the plants at or north of ``north_from_lat``: what option 3
-    reads around them (cap, bank, halo)."""
+def lacks_3s(lon, lat, dcfg):
+    """Whether HydroSHEDS has flow directions but no accumulation at 3 arc-seconds at each point (Sweden and
+    Norway south of 60°N, north-west Russia: grid_check of 3 Dec 2026)."""
+    grids = dis.lattices(dcfg)
+    out = np.zeros(len(lon), bool)
+    cols = np.floor((np.asarray(lon) + 180) / dis.RES_3S).astype(np.int64)
+    rows = np.floor((90 - np.asarray(lat)) / dis.RES_3S).astype(np.int64)
+    for i, (c, r) in enumerate(zip(cols, rows)):
+        if grids[("dir", "3s")].read(c, r, 1, 1)[0, 0] != dis.NODATA_DIR:
+            out[i] = grids[("acc", "3s")].read(c, r, 1, 1)[0, 0] == grids[("acc", "3s")].nodata
+    return out
+
+
+def needed_windows(points, cfg, lacking=None):
+    """Windows (west, south, east, north) around the plants at or north of ``north_from_lat`` and those of
+    ``lacking`` (bool per point: HydroSHEDS lacks data there): what option 3 reads around them (cap, bank, halo)."""
     lat_min = float(cfg["north_from_lat"])
-    pts = points[points.y >= lat_min]
+    take = points.y.to_numpy() >= lat_min
+    if lacking is not None:
+        take |= lacking
+    pts = points[take]
     reach = float(cfg["north_window_deg"])
     out = []
     for x, y in zip(pts.x.to_numpy(), pts.y.to_numpy()):
@@ -264,10 +283,11 @@ def needed_windows(points, cfg):
     return out
 
 
-def download(cfg, release_cfg):
-    """The Hydrography90m tiles (direction, accumulation) that the plants north of ``north_from_lat`` need, into
-    ``paths.north_dir``/hydrography90m/. Tiles already there are kept; every failure is logged and listed in
-    manifest.json there (the plants then stay on the 15 arc-second grid); nothing stops the run."""
+def download(cfg, release_cfg, dcfg):
+    """The Hydrography90m tiles (direction, accumulation) that the plants north of ``north_from_lat`` and those
+    where HydroSHEDS lacks the 3 arc-second accumulation (lacks_3s) need, into ``paths.north_dir``/hydrography90m/.
+    Tiles already there are kept; every failure is logged and listed in manifest.json there (the plants then stay
+    on the 15 arc-second grid, or on HydroSHEDS without its accumulation); nothing stops the run."""
     import geopandas as gpd
 
     from ..utils import atomic_output, requests_session_with_retries
@@ -278,10 +298,18 @@ def download(cfg, release_cfg):
     manifest_path = os.path.join(folder, "manifest.json")
     points = gpd.read_file(release_cfg["paths"]["release_filepath"], layer=release_cfg["layers"]["points"],
                            columns=["WASTE_ID"], engine="pyogrio").geometry.to_crs(4326)  # fmt: skip
-    windows = needed_windows(points[points.notna() & ~points.is_empty], cfg)
+    points = points[points.notna() & ~points.is_empty]
+    south = points.y.to_numpy() < float(cfg["north_from_lat"])
+    lacking = np.zeros(len(points), bool)
+    lacking[south] = lacks_3s(points.x.to_numpy()[south], points.y.to_numpy()[south], dcfg)
+    logger.info("%d plants south of %g°N where HydroSHEDS has no 3 arc-second accumulation", int(lacking.sum()),
+                float(cfg["north_from_lat"]))  # fmt: skip
+    windows = needed_windows(points, cfg, lacking)
     manifest = {"windows": len(windows), "files": {}, "errors": {}}
     if not windows:
-        logger.info("no plant north of %g°N: nothing to download", float(cfg["north_from_lat"]))
+        logger.info(
+            "no plant north of %g°N or without HydroSHEDS data: nothing to download", float(cfg["north_from_lat"])
+        )
     session = requests_session_with_retries()
     session.headers.update({"User-Agent": h["user_agent"]})
     timeout = (int(h["connect_timeout_seconds"]), int(h["request_timeout_seconds"]))
@@ -343,8 +371,7 @@ def download(cfg, release_cfg):
             for i, (x, y) in enumerate(centres):
                 covered[i] |= bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]
         manifest["windows_covered"] = int(covered.sum())
-        logger.info("Hydrography90m: %d of %d plant windows north of %g°N in downloaded tiles", int(covered.sum()),
-                    len(windows), float(cfg["north_from_lat"]))  # fmt: skip
+        logger.info("Hydrography90m: %d of %d plant windows in downloaded tiles", int(covered.sum()), len(windows))
     with atomic_output(manifest_path) as tmp, open(tmp, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=1, sort_keys=True)
     return manifest
@@ -422,6 +449,30 @@ def cell_areas(north, res, height):
     """km² of the window's cells by row (as discharge: the cell's size at its latitude)."""
     lat = north - (np.arange(height) + 0.5) * res
     return (res * dis.KM_PER_DEGREE) ** 2 * np.cos(np.radians(lat))
+
+
+def routed_upa(dirs, own_km2, north, res):
+    """Upstream area (km²) of every cell of a window along ``dirs``. ``dirs`` and ``own_km2`` (the tiles' own
+    upstream area) hold a ring of one cell around the window (``north``: the ring's north edge); a ring cell
+    draining into the window brings its own upstream area, nothing else from the ring counts. Returns the
+    window's cells. Hydrography90m's accumulation follows several directions per cell (MD8; Amatulli et al.
+    2022), its directions one: the pins and the snapping need the area of the directions (grid_check of 3 Dec
+    2026: on catchments of 1-50 km² within x2 of each other for 47-85 % of the cells only)."""
+    height, width = dirs.shape
+    valid = (dirs != dis.NODATA_DIR).ravel()
+    ring = np.ones((height, width), bool)
+    ring[1:-1, 1:-1] = False
+    ring = ring.ravel()
+    ds = downstream(dirs)
+    to = np.maximum(ds, 0)
+    enters = ring & valid & (ds >= 0) & ~ring[to]
+    ds[(ring & ~enters) | (~ring & (ds >= 0) & ring[to])] = -1  # the ring passes nothing on; leaving the window
+    order = levels(ds, valid)
+    values = np.where(valid & ~ring, np.repeat(cell_areas(north, res, height), width), 0.0)
+    values[enters] = np.nan_to_num(own_km2.ravel()[enters].astype("float64"))
+    values = values[:, None]
+    accumulate(order, values)
+    return values[:, 0].reshape(height, width)[1:-1, 1:-1].astype("float32")
 
 
 def zones(order, area, unknown, pins, pin_q):
@@ -694,7 +745,8 @@ def main():
     if args.command == "check":
         check(load_config(script_name="river_flow"), load_config(script_name="discharge"))
         return
-    download(load_config(script_name="river_flow"), load_config(script_name="release_export"))
+    download(load_config(script_name="river_flow"), load_config(script_name="release_export"),
+             load_config(script_name="discharge"))  # fmt: skip
 
 
 if __name__ == "__main__":

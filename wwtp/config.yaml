@@ -1159,7 +1159,13 @@ river_flow:
   # download is behind a password page). Without tiles: the 15 arc-second grid. Further south HydroSHEDS stays (the
   # WaterGAP 3 pins carry the water coming from the north).
   north_from_lat: 60
-  # The download takes the tiles of the windows around those plants: this many degrees of latitude around each
+  # Also where more than this share of a window's land lacks HydroSHEDS's 3 arc-second data (north of
+  # north_from_lat, or flow directions without accumulation: Sweden and Norway south of 60°N, north-west Russia,
+  # grid_check of 3 Dec 2026), when a tile covers the window. The tiles' upstream area is routed along their own
+  # directions (Hydrography90m's accumulation follows several directions per cell)
+  tiles_from_missing_share: 0.01
+  # The download takes the tiles of the windows around those plants (and the plants where HydroSHEDS has
+  # directions but no accumulation): this many degrees of latitude around each
   # (option 3's cap and bank search plus halo_deg), widened in longitude by 1 / cos(latitude)
   north_window_deg: 0.75
   hydrography90m:
@@ -1209,9 +1215,11 @@ river_flow:
 # Three comparisons: product (our flows at every reach's pour point), models (WaterGAP 3's own cell value at
 # every pin against HydroRIVERS on the same cell), method (our pins fed with WaterGAP 2.2 against HydroRIVERS).
 flow_comparison:
-  # RiverATLAS v1.0, shapefile (hydrosheds.org/products/hydroatlas, 2.55 GB): tried in this order (login node)
-  riveratlas_urls: ['https://figshare.com/ndownloader/files/20087486',
-                    'https://data.hydrosheds.org/file/hydroatlas/RiverATLAS_Data_v10_shp.zip']
+  # RiverATLAS v1.0, shapefile (hydrosheds.org/hydroatlas links figshare file 20087486, 2.55 GB): tried in this
+  # order (login node). 3 Dec 2026: figshare.com/ndownloader answered with something else than a zip (logged
+  # now), data.hydrosheds.org/file/hydroatlas/... 404. A zip put at paths.riveratlas_zip by hand is kept
+  riveratlas_urls: ['https://ndownloader.figshare.com/files/20087486',
+                    'https://figshare.com/ndownloader/files/20087486']
   user_agent: 'Mozilla/5.0 (compatible; wwtp-flow-comparison/1.0)'
   connect_timeout_seconds: 30
   request_timeout_seconds: 1800

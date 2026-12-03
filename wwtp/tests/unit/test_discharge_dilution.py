@@ -22,7 +22,7 @@ from wwtp.data_merge import discharge_dilution as dil
 from wwtp.data_merge import river_flow as rf
 from wwtp.starter import load_config
 
-from .test_discharge import NORTH, WEST, _tif, base_world, lat3, lon3, write_world
+from .test_discharge import ACC_NODATA, N3, NORTH, WEST, _tif, base_world, lat3, lon3, write_world
 
 pytestmark = pytest.mark.unit
 RATE = 200.0  # L per person and day in the made-up HydroWASTE
@@ -293,7 +293,7 @@ def test_the_hydrography90m_download_takes_the_tiles_of_the_plants_north_of_60(t
     gpd.GeoDataFrame({"WASTE_ID": [1, 2]}, geometry=[plant, Point(10.0, 50.0)], crs=4326).to_file(
         rx["paths"]["release_filepath"], layer=rx["layers"]["points"], driver="GPKG"
     )
-    manifest = rf.download(cfg, rx)
+    manifest = rf.download(cfg, rx, setup(tmp_path)["discharge"])
     files = sorted(os.listdir(tmp_path / "north" / "hydrography90m"))
     # the plant at 65°N lies in h20v02 (likely 20-40°E, 45-65°N): its two layers; nothing for the one at 50°N
     assert files == ["accumulation_h20v02.tif", "direction_h20v02.tif", "manifest.json"]
@@ -335,3 +335,22 @@ def test_the_grid_check_finds_the_direction_codes_that_route_to_the_accumulation
     assert right["cells_checked"] > 1000 and right["within_10pct"] > 0.99 and right["loop_cells"] == 0
     assert swapped["loop_cells"] > 0 and not swapped["within_10pct"] > 0.5
     assert os.path.exists(tmp_path / "check.csv")
+
+
+def test_where_hydrosheds_lacks_the_accumulation_the_tiles_take_over(tmp_path):
+    # the made-up world's 3 arc-second accumulation is gone (as in Sweden south of 60°N); a Hydrography90m tile
+    # holds the same directions and an accumulation of several directions per cell (1 km² everywhere)
+    cfg = setup(tmp_path, land=False, flow_source="watergap3")
+    dcfg = cfg["discharge"]
+    _tif(dis.raster_path(dcfg, "eu", "acc", "3s"), np.full((N3, N3), ACC_NODATA, np.uint32),
+         from_origin(WEST, NORTH, dis.RES_3S, dis.RES_3S), ACC_NODATA)  # fmt: skip
+    assert rf.lacks_3s([lon3(10), 12.0], [lat3(5), 50.0], dcfg).tolist() == [True, False]
+    grass = np.zeros(256, np.int16)
+    grass[[1, 4, 16, 0]] = [8, 6, 4, 0]  # east, south, west, the mouth
+    tile(tmp_path / "north" / "hydrography90m", ["direction_h18v04.tif", "accumulation_h18v04.tif"], WEST, NORTH,
+         [(grass[base_world()[0]], "int16", -9999), (np.ones((N3, N3)), "float32", -9999)])  # fmt: skip
+    watergap3_file(cfg["river_flow"]["paths"]["watergap3"], np.full(12, 0.2))
+    mouth = dil.flows_at([lon3(42)], [lat3(59)], dil.setup(cfg))
+    land = rf.cell_areas(NORTH, dis.RES_3S, N3).sum() * N3  # every cell drains to the mouth
+    assert mouth["grid"].tolist() == ["hydrography90m"] and mouth["upa"].tolist() == pytest.approx([land], rel=1e-4)
+    assert mouth["q"].tolist() == pytest.approx([0.2], rel=1e-4)

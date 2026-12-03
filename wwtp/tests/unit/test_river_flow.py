@@ -131,3 +131,19 @@ def test_no_watergap3_gives_the_fallback_only():
     out = rf.flow_window(d, upa, WEST, NORTH, RES, None, np.full((H, W), 0.01), None, CFG)
     np.testing.assert_allclose(out["mean"][MAIN, W - 2], 0.01 * upa[MAIN, W - 2], rtol=1e-4)
     assert (out["flag"] == rf.HYDRORIVERS).all() and out["pins"]["pins"] == 0
+
+
+def test_the_tiles_upstream_area_follows_their_directions_and_takes_the_water_coming_in():
+    # a window of 2 x 4 cells in a ring of one cell; everything drains east. The tiles' own accumulation (several
+    # directions per cell) is 99 everywhere: inside the window it counts for nothing
+    d = np.full((4, 6), E, np.uint8)
+    own = np.full((4, 6), 99.0, np.float32)
+    own[1, 0] = 10.0  # a river coming in from the west
+    d[0, 2], own[0, 2] = S, 7.0  # a creek coming in from the north
+    d[2, 0] = N  # drains into the ring: comes in through the ring cell (1, 0) and its 10 km² already
+    top = 50.0 + dis.RES_3S
+    upa = rf.routed_upa(d, own, top, dis.RES_3S)
+    a1, a2 = rf.cell_areas(top, dis.RES_3S, 4)[1:3]
+    assert upa.shape == (2, 4)
+    assert upa[0].tolist() == pytest.approx([10 + a1, 17 + 2 * a1, 17 + 3 * a1, 17 + 4 * a1])
+    assert upa[1].tolist() == pytest.approx([a2, 2 * a2, 3 * a2, 4 * a2])

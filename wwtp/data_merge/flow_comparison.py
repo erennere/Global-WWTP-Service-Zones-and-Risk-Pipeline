@@ -91,7 +91,11 @@ def fetch(cfg):
                         for chunk in response.iter_content(chunk_size=1 << 22):
                             fh.write(chunk)
                 if not zipfile.is_zipfile(tmp):
-                    raise ValueError("not a zip file")
+                    with open(tmp, "rb") as fh:
+                        head = fh.read(300)
+                    raise ValueError(f"not a zip file: {response.status_code}, "
+                                     f"{response.headers.get('Content-Type')}, {os.path.getsize(tmp)} bytes, "
+                                     f"{response.url}: {head!r}")  # fmt: skip
             logger.info("RiverATLAS from %s: %d MB", url, os.path.getsize(target) // 2**20)
             return target
         except Exception as err:

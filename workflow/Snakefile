@@ -455,9 +455,10 @@ WATERGAP3 = ([wf.config("river_flow")["paths"]["watergap3"]]
              if wf.config("discharge_dilution")["flow_source"] == "watergap3" else [])
 rule hydrography90m:
     """Hydrography90m flow directions and accumulation (3 arc-seconds) around the release's plants north of 60°N
-    (needs internet: local). Only the stamp is an output: tiles already there are kept."""
+    and where HydroSHEDS lacks its 3 arc-second accumulation (needs internet: local). Only the stamp is an
+    output: tiles already there are kept."""
     localrule: True
-    input: RX["paths"]["release_filepath"]
+    input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds")
     output: touch(wf.stamp("hydrography90m"))
     params: module="data_merge.river_flow", cli=["download"]
     log: wf.log("hydrography90m")
