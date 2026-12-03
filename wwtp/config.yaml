@@ -1408,6 +1408,10 @@ outfall:
   # Reported effluent (W_REPORTED_M3S): UWWTD uwwWasteWaterTreated (m³ a year; the first call that has the plant
   # and a value above 0), else HydroWASTE WASTE_DIS (m³ a day) where its QUAL_WASTE is this (reported)
   hydrowaste_reported_quality: 1
+  # UWWTD reporters (the plant code's first two letters) whose uwwWasteWaterTreated is a volume a day, not a year:
+  # France, in both calls (read as a year, a median 0.4-0.5 L per population equivalent and day; as a day 150-180;
+  # every other country 50-470). Found by effluent_check.csv on 3 Dec 2026 (modelled 376 times the reported)
+  uwwtd_daily_volume: ['FR']
   # Canal flag (CANAL_FLAG): the nearest canal or drain (osm_canals) is sought within canal_search_m of the plant
   # and of its outfall (CANAL_PLANT_M, CANAL_M). A reported outfall is on a canal within canal_on_m; for a modelled
   # outfall a canal within canal_near_m of the plant and nearer to it than the river outfall is flagged (the water

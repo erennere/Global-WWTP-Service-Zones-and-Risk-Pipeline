@@ -147,6 +147,22 @@ def test_reported_outfalls_first_with_their_destination_canal_and_effluent(tmp_p
     assert ("country", "DE") not in every.index  # fewer than effluent_min_plants
 
 
+def test_france_reports_its_treated_volume_a_day(tmp_path):
+    """UWWTD's uwwWasteWaterTreated is m³ a year, but France's is m³ a day (median 0.4 L per p.e. read as a year)."""
+    folder = tmp_path / "eea_uwwtd"
+    folder.mkdir()
+    vcfg = load_config("discharge_validation")
+    vcfg["paths"] = {**vcfg["paths"], "uwwtd_dir": str(folder)}
+    vcfg["uwwtd_calls"] = [{"file": "a.zip", "points": "DischargePoints.csv", "plants": "UWWTPS.csv"}]
+    table = pd.DataFrame({"uwwCode": ["FR001", "DE001", "FR002"], "uwwState": ["1", "1", "0"],
+                          "uwwWasteWaterTreated": ["1000", "365250", "0"]})  # fmt: skip
+    with zipfile.ZipFile(folder / "a.zip", "w") as zf:
+        zf.writestr("UWWTPS.csv", table.to_csv(index=False))
+    states, treated = of.uwwtd_plants(vcfg, load_config("outfall")["uwwtd_daily_volume"])
+    assert treated == {"FR001": pytest.approx(365_250.0), "DE001": pytest.approx(365_250.0)}  # FR002: 0, none
+    assert states == {"FR001": "1", "DE001": "1", "FR002": "0"}
+
+
 def test_destinations_reported_and_modelled():
     cfg = load_config("outfall")
     got = of.destination_of(["FW", "es", "CW", "LF", "LC", "LF", None, None, None], ["", "", "", "IR", "in", "OT", "", "", ""],

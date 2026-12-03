@@ -31,10 +31,11 @@ Hanh Nguyen's points (3 Dec 2026; Eren: build them). Per plant:
    nearest OpenStreetMap canal or drain within ``canal_search_m``. CANAL_FLAG: a reported outfall within
    ``canal_on_m`` of one (it discharges into it); a modelled one when a canal lies within ``canal_near_m`` of the
    plant and nearer to it than its outfall (the water may reach the canal first). CANAL_TYPE: that canal's kind.
-6. Reported effluent: W_REPORTED_M3S, W_REPORTED_SRC: UWWTD's uwwWasteWaterTreated (m³ a year; the first call
-   with a value above 0), else HydroWASTE's WASTE_DIS (m³ a day) where it is reported (``hydrowaste_reported_
-   quality``) and its plant lies within ``hydrowaste_link_km``. W_M3S stays the modelled effluent; the check
-   (``paths.effluent_check``): W_M3S over W_REPORTED_M3S by source, country and plant size.
+6. Reported effluent: W_REPORTED_M3S, W_REPORTED_SRC: UWWTD's uwwWasteWaterTreated (m³ a year, a day for the
+   reporters of ``uwwtd_daily_volume``; the first call with a value above 0), else HydroWASTE's WASTE_DIS (m³ a
+   day) where it is reported (``hydrowaste_reported_quality``) and its plant lies within ``hydrowaste_link_km``.
+   W_M3S stays the modelled effluent; the check (``paths.effluent_check``): W_M3S over W_REPORTED_M3S by source,
+   country and plant size.
 
 Report (``paths.report``): counts per outfall source, destination, canal flag and kind, reported effluent source,
 flow source and grid; per country the shares of plants with a dilution factor below 5 and 10.
@@ -127,10 +128,12 @@ def modelled_destination(dis_type, dis_check):
 # --------------------------------------------------------------------------- #
 # Reported plants: closure and effluent                                       #
 # --------------------------------------------------------------------------- #
-def uwwtd_plants(vcfg):
+def uwwtd_plants(vcfg, daily):
     """Per uwwCode: uwwState (the first call that has the plant) and uwwWasteWaterTreated in m³ a year (the first
-    call with a value above 0). Calls whose zip is not there are left out (discharge_validation lists them)."""
+    call with a value above 0; times 365.25 for reporters in ``daily``, which report a volume a day). Calls whose zip
+    is not there are left out (discharge_validation lists them)."""
     states, treated = {}, {}
+    daily = {str(c).upper() for c in daily}
     for call in vcfg["uwwtd_calls"]:
         path = os.path.join(vcfg["paths"]["uwwtd_dir"], call["file"])
         if not os.path.exists(path):
@@ -146,7 +149,7 @@ def uwwtd_plants(vcfg):
                 states[c] = s
         for c, v in zip(code, volume):
             if c and c not in treated and np.isfinite(v) and v > 0:
-                treated[c] = float(v)
+                treated[c] = float(v) * (365.25 if c[:2].upper() in daily else 1.0)
     return states, treated
 
 
@@ -175,7 +178,7 @@ def hydrowaste_records(points, cfg):
 
 def reported_plants(points, cfg):
     """Per plant: closed (bool), W_REPORTED_M3S and W_REPORTED_SRC (UWWTD first, then HydroWASTE's reported)."""
-    states, treated = uwwtd_plants(cfg["validation"])
+    states, treated = uwwtd_plants(cfg["validation"], cfg["uwwtd_daily_volume"])
     code = points["uwwCode"].astype(object).where(points["uwwCode"].notna(), None)
     code = [str(c).strip() if c is not None else None for c in code]
     hw = hydrowaste_records(points, cfg)

@@ -695,7 +695,7 @@ def destination_check(truth, first, points, cfg):
     plants = points.index[chosen.index.to_numpy(int)]
     rel = first.reindex(plants)
     modelled = outfall.modelled_destination(rel["type"].astype(str), rel["check"].astype(str))
-    reported = outfall.destination_of(chosen["kind"], chosen[USE], chosen["true_reach"].astype(float), modelled, ocfg)
+    reported = outfall.destination_of(chosen["kind"], chosen[USE], dis.reach_ids(chosen["true_reach"]), modelled, ocfg)
     pairs = pd.DataFrame({"reported": reported, "modelled": modelled})
     return pairs.groupby(["reported", "modelled"]).size().rename("plants").reset_index()
 

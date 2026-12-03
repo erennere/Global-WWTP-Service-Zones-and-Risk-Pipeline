@@ -681,6 +681,7 @@ class Outfall(Section):
     hydrowaste_closed_status: list[str]
     hydrowaste_link_km: PositiveFloat
     hydrowaste_reported_quality: PositiveInt
+    uwwtd_daily_volume: list[str]
     canal_search_m: PositiveFloat
     canal_on_m: PositiveFloat
     canal_near_m: PositiveFloat
