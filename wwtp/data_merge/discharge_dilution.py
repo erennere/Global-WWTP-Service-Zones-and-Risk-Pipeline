@@ -49,11 +49,12 @@ cell: WaterGAP 2.2).
 
 Release (``python -m wwtp.data_merge.discharge_dilution release [--dry-run]``, one-time stage dilution_release;
 release_export for every new release): RELEASE_COLUMNS (``release_columns``) added to both layers of the release
-file, in release_export's column order: OUT_LON / OUT_LAT / OUT_WKB (hex WKB point) / OUT_HYRIV_ID / OUT_WATER /
-OUT_CODE / OUT_PATH_KM the outfall; Q_MEAN, Q_LOW, Q_LOW_MONTH (1-12), Q_M01-12 (m³/s, WaterGAP 3 2015-2024,
-NaN where the flow at the outfall is not WaterGAP 3's: outside its area, Europe so far), Q_SOURCE, Q_GRID,
-UPA_KM2, Q_WG22 (WaterGAP 2.2 via HydroRIVERS, everywhere), W_M3S (effluent), DF_MEAN / DF_LOW (WaterGAP 3) and
-DF_WG22 = (Q_WG22 + W) / W; flows and dilution none at a lake or the sea.
+file, in release_export's column order. They are read at the plant's outfall as discharge places it without any
+flow: the first river downhill (FIRST_*), the sea or an inland sink (DIS_TYPE). Q_MEAN, Q_LOW, Q_LOW_MONTH (1-12),
+Q_M01-12 (m³/s, WaterGAP 3 2015-2024, on the 90 m cell of the first river's reach; NaN where the flow there is not
+WaterGAP 3's: outside its area, Europe so far), Q_SOURCE, Q_GRID, UPA_KM2, Q_WG22 (WaterGAP 2.2 via HydroRIVERS on
+the same cell, everywhere), W_M3S (effluent, step 1), DF_MEAN / DF_LOW (WaterGAP 3) and DF_WG22 = (Q_WG22 + W) / W;
+none at the sea or an inland sink. Option 3's own outfall stays in discharge_validation (candidate dilution).
 
 Not done: the flag for industrial plants that may discharge to a sewer (needs GHS-SMOD; it moves no outfall).
 """
@@ -89,12 +90,15 @@ OUTPUT_COLUMNS = ["DIL_CODE", "DIL_WATER", "DIL_LON", "DIL_LAT", "DIL_PATH_KM", 
                   "DIL_GRID"]  # fmt: skip
 NUMERIC = ["DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_HYRIV_ID", "DIL_Q", "DIL_Q_LOW", *MONTH_COLUMNS, "DIL_Q_WG22",
            "DIL_UPA", "DIL_W", "DIL_QMIN", "DIL_DF", "DIL_DF_LOW"]  # fmt: skip
-# The columns option 3 adds to the release (Eren, 3 Dec 2026; release_columns): the outfall, the flow there
-# (WaterGAP 3: NaN where the flow is not WaterGAP 3's, i.e. outside its area), the effluent, the dilution
+# The columns added to the release (release_columns): the river flow and the dilution at the plant's outfall, the
+# first river downhill (discharge's FIRST_* point; the sea or an inland sink where the downhill path ends there,
+# DIS_TYPE). Eren, 3 Dec 2026: the outfall is placed without any flow (as Hanh Nguyen asked: dilution is read at
+# the outfall, never used to place it); WaterGAP 3's values NaN where the flow there is not WaterGAP 3's
 RELEASE_MONTHS = [f"Q_M{m:02d}" for m in range(1, 13)]
-RELEASE_COLUMNS = ["OUT_LON", "OUT_LAT", "OUT_WKB", "OUT_HYRIV_ID", "OUT_WATER", "OUT_CODE", "OUT_PATH_KM",
-                   "Q_MEAN", "Q_LOW", "Q_LOW_MONTH", *RELEASE_MONTHS, "Q_SOURCE", "Q_GRID", "UPA_KM2", "Q_WG22",
-                   "W_M3S", "DF_MEAN", "DF_LOW", "DF_WG22"]  # fmt: skip
+RELEASE_COLUMNS = ["Q_MEAN", "Q_LOW", "Q_LOW_MONTH", *RELEASE_MONTHS, "Q_SOURCE", "Q_GRID", "UPA_KM2", "Q_WG22", "W_M3S",
+                   "DF_MEAN", "DF_LOW", "DF_WG22"]  # fmt: skip
+# discharge's columns the release columns are read at
+OUTFALL_INPUTS = ["FIRST_LON", "FIRST_LAT", "FIRST_HYRIV_ID", "DIS_TYPE"]
 # DIL_CODE: how the outfall was found
 HEAVY, BANK, FLOW, LAKE_COAST, SINK, CAP, NO_DATA, ERROR = (
     "heavy_adjacent", "riverbank", "flow_path", "lake_or_coast", "sink", "cap_reached", "no_data", "error"
@@ -590,16 +594,18 @@ def snap(grid, r, c, lat, area, cfg):
     return int(r0 + pr), int(c0 + pc)
 
 
-FLOW_COLUMNS = ["q", "low", "flow", "grid", "upa", "hydrorivers"]
+FLOW_MONTHS = [f"m{m:02d}" for m in range(1, 13)]
+FLOW_COLUMNS = ["q", "low", *FLOW_MONTHS, "flow", "grid", "upa", "hydrorivers"]
 
 
 def flows_block(lon, lat, area, cfg):
     """Flow at points of one block (``snap``; ``area``: points x (start, end) km² of their reach, NaN unknown):
-    mean, lowest month, flag, grid, the cell's upstream area and HydroRIVERS' flow at the same cell (DIS_AV_CMS /
-    UPLAND_SKM of the nearest reach x upstream area; 15 arc-seconds: the reach's DIS_AV_CMS)."""
+    mean, lowest month, the 12 months (WaterGAP 3 only), flag, grid, the cell's upstream area and HydroRIVERS' flow
+    at the same cell (DIS_AV_CMS / UPLAND_SKM of the nearest reach x upstream area; 15 arc-seconds: the reach's
+    DIS_AV_CMS)."""
     fr = frame(lon, lat, cfg)
     n = len(lon)
-    out = {c: np.full(n, np.nan) for c in ("q", "low", "upa", "hydrorivers")}
+    out = {c: np.full(n, np.nan) for c in ("q", "low", *FLOW_MONTHS, "upa", "hydrorivers")}
     out |= {"flow": np.full(n, None, dtype=object), "grid": np.full(n, None, dtype=object)}
     todo = np.arange(n)
     for build in (grid_3s, grid_15s):
@@ -618,6 +624,9 @@ def flows_block(lon, lat, area, cfg):
             out["q"][i], out["low"][i] = grid["q"][cell], grid["low"][cell]
             out["upa"][i], out["hydrorivers"][i] = grid["snap_upa"][cell], grid["hydrorivers"][cell]
             out["flow"][i], out["grid"][i] = rf.FLAGS[int(grid["flag"][cell])], grid["name"]
+            if grid["months"] is not None:
+                for m, month in enumerate(FLOW_MONTHS):
+                    out[month][i] = grid["months"][cell[0], cell[1], m]
             done.append(j)
         todo = np.delete(todo, done)
     return pd.DataFrame(out)[FLOW_COLUMNS]
@@ -702,7 +711,7 @@ def flows_at(lon, lat, cfg, area=None):
     out = pd.DataFrame({c: np.full(lon.size, None, dtype=object) for c in FLOW_COLUMNS})
     for key, df in results.items():
         out.iloc[positions[key], :] = df[FLOW_COLUMNS].astype(object).to_numpy()
-    for c in ("q", "low", "upa", "hydrorivers"):
+    for c in ("q", "low", *FLOW_MONTHS, "upa", "hydrorivers"):
         out[c] = pd.to_numeric(out[c]).astype(float)
     return out
 
@@ -718,50 +727,61 @@ def flows_block_safe(lon, lat, area, cfg):
 # --------------------------------------------------------------------------- #
 # Release                                                                     #
 # --------------------------------------------------------------------------- #
-def release_columns(plants, cfg):
-    """RELEASE_COLUMNS for every plant (as ``assign_dilution``), index as ``plants``. The values of WaterGAP 3
-    (Q_MEAN, Q_LOW, Q_LOW_MONTH, Q_M01-12, DF_MEAN, DF_LOW) are NaN where the outfall's flow is not WaterGAP 3's
-    (outside its area: Europe so far; Eren, 3 Dec 2026); the outfall, Q_WG22 and DF_WG22 are there for every
-    plant with an outfall."""
-    found = assign_dilution(plants, cfg)
-    wg3 = found["DIL_FLOW"].isin([rf.FLAGS[rf.WG3], rf.FLAGS[rf.OPEN]]).to_numpy()
+def reach_areas(ids):
+    """(start, end) km² of each HydroRIVERS reach (float IDs, NaN none) in the reach table set up by ``setup``."""
+    table = _REACHES
+    rows = dis.reach_rows(table, np.nan_to_num(ids, nan=-1).astype("int64"))
+    ok = (rows >= 0) & ~np.isnan(ids)
+    at = np.maximum(rows, 0)
+    return np.column_stack([np.where(ok, table["start"][at], np.nan), np.where(ok, table["end"][at], np.nan)])
+
+
+def release_columns(plants, outfall, cfg):
+    """RELEASE_COLUMNS for every plant, index as ``plants`` (ISO_2, ``size_column``, ``category_column``,
+    ``footprint_area_column``: the effluent, step 1). ``outfall``: discharge's OUTFALL_INPUTS, one row per plant.
+    Where DIS_TYPE is river the flows are read on the 90 m cell of the first river's reach (``snap`` with the
+    reach's start and end area); none at the sea, an inland sink or without a river. WaterGAP 3's values (Q_MEAN,
+    Q_LOW, Q_LOW_MONTH, Q_M01-12, DF_MEAN, DF_LOW) are NaN where the flow there is not WaterGAP 3's (outside its
+    area: Europe so far; Eren, 3 Dec 2026); Q_WG22 and DF_WG22 are there for every plant on a river."""
+    w = plant_inputs(plants, cfg)["w"].to_numpy(float)
+    run_cfg = setup(cfg)
+    lon = pd.to_numeric(outfall["FIRST_LON"], errors="coerce").to_numpy(float)
+    lat = pd.to_numeric(outfall["FIRST_LAT"], errors="coerce").to_numpy(float)
+    river = (outfall["DIS_TYPE"].astype(str) == dis.RIVER).to_numpy() & np.isfinite(lon) & np.isfinite(lat)
+    reach = dis.reach_ids(outfall["FIRST_HYRIV_ID"].to_numpy(dtype=object))
+    got = flows_at(np.where(river, lon, np.nan), np.where(river, lat, np.nan), run_cfg, reach_areas(reach))
+    wg3 = got["flow"].isin([rf.FLAGS[rf.WG3], rf.FLAGS[rf.OPEN]]).to_numpy()
     out = pd.DataFrame(index=plants.index)
-    lon, lat = found["DIL_LON"].to_numpy(float), found["DIL_LAT"].to_numpy(float)
-    out["OUT_LON"], out["OUT_LAT"] = lon, lat
-    has = np.isfinite(lon) & np.isfinite(lat)
-    wkb = np.full(len(out), None, dtype=object)
-    wkb[has] = shapely.to_wkb(shapely.points(lon[has], lat[has]), hex=True)
-    out["OUT_WKB"] = wkb
-    out["OUT_HYRIV_ID"] = pd.array(found["DIL_HYRIV_ID"].round(), dtype="Int64")
-    out["OUT_WATER"], out["OUT_CODE"] = found["DIL_WATER"].astype(str), found["DIL_CODE"].astype(str)
-    out["OUT_PATH_KM"] = found["DIL_PATH_KM"].to_numpy(float)
-    months = np.where(wg3[:, None], found[MONTH_COLUMNS].to_numpy(float), np.nan)
-    out["Q_MEAN"] = np.where(wg3, found["DIL_Q"].to_numpy(float), np.nan)
-    out["Q_LOW"] = np.where(wg3, found["DIL_Q_LOW"].to_numpy(float), np.nan)
+    months = np.where(wg3[:, None], got[FLOW_MONTHS].to_numpy(float), np.nan)
+    q = np.where(wg3, got["q"].to_numpy(float), np.nan)
+    low = np.where(wg3, got["low"].to_numpy(float), np.nan)
+    out["Q_MEAN"], out["Q_LOW"] = q, low
     known = np.isfinite(months).all(axis=1)
     driest = pd.Series(np.argmin(np.where(np.isfinite(months), months, np.inf), axis=1) + 1, index=out.index)
     out["Q_LOW_MONTH"] = driest.astype("Int64").where(known, pd.NA)
     for m, column in enumerate(RELEASE_MONTHS):
         out[column] = months[:, m]
-    out["Q_SOURCE"] = found["DIL_FLOW"].astype(object).where(found["DIL_FLOW"].notna(), None)
-    out["Q_GRID"] = found["DIL_GRID"].astype(object).where(found["DIL_GRID"].notna(), None)
-    out["UPA_KM2"] = found["DIL_UPA"].to_numpy(float)
-    out["Q_WG22"] = found["DIL_Q_WG22"].to_numpy(float)
-    w = found["DIL_W"].to_numpy(float)
+    out["Q_SOURCE"] = got["flow"].to_numpy(object)
+    out["Q_GRID"] = got["grid"].to_numpy(object)
+    out["UPA_KM2"] = got["upa"].to_numpy(float)
+    out["Q_WG22"] = got["hydrorivers"].to_numpy(float)
     out["W_M3S"] = w
-    out["DF_MEAN"] = np.where(wg3, found["DIL_DF"].to_numpy(float), np.nan)
-    out["DF_LOW"] = np.where(wg3, found["DIL_DF_LOW"].to_numpy(float), np.nan)
-    river = (found["DIL_WATER"] == RIVER).to_numpy() & (w > 0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        out["DF_WG22"] = np.where(river & np.isfinite(out["Q_WG22"]), (out["Q_WG22"] + w) / w, np.nan)
+
+    def dilution(flow):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(np.isfinite(flow) & (w > 0), (flow + w) / w, np.nan)
+
+    out["DF_MEAN"], out["DF_LOW"], out["DF_WG22"] = dilution(q), dilution(low), dilution(out["Q_WG22"].to_numpy(float))
+    logger.info("release columns: %d plants on a river; flow at their outfall: %s", int(river.sum()),
+                out["Q_SOURCE"].value_counts().to_dict())  # fmt: skip
     return out[RELEASE_COLUMNS]
 
 
 def release_summary(out, iso2):
-    """Counts per OUT_CODE / OUT_WATER / Q_SOURCE / Q_GRID, and per country the plants with WaterGAP 3 and the
-    shares with a dilution factor below 5 and 10 (mean and lowest month)."""
+    """Counts per Q_SOURCE and Q_GRID, and per country the shares of plants with a dilution factor below 5 and 10
+    (WaterGAP 3 mean and lowest month, WaterGAP 2.2)."""
     parts = [out[c].fillna("none").value_counts().rename("plants").rename_axis("value").reset_index().assign(column=c)
-             for c in ("OUT_CODE", "OUT_WATER", "Q_SOURCE", "Q_GRID")]  # fmt: skip
+             for c in ("Q_SOURCE", "Q_GRID")]  # fmt: skip
     df = out[["DF_MEAN", "DF_LOW", "DF_WG22"]].assign(country=iso2.fillna("none").to_numpy())
     for limit in (5, 10):
         share = df.groupby("country")[["DF_MEAN", "DF_LOW", "DF_WG22"]].agg(lambda v, k=limit: (v.dropna() < k).mean())
@@ -772,11 +792,13 @@ def release_summary(out, iso2):
 
 def patch_release(cfg, release_cfg, dry_run):
     """RELEASE_COLUMNS added to both layers of the existing release file, in release_export's column order (in
-    place; a second run gives the same file). The plants: the release's points with their option 3 inputs."""
+    place; a second run gives the same file): read at the outfall the file's discharge columns hold (FIRST_*,
+    DIS_TYPE; stage discharge_release first when those change)."""
     path, layers = release_cfg["paths"]["release_filepath"], release_cfg["layers"]
-    needed = ["WASTE_ID", "ISO_2", cfg["size_column"], cfg["category_column"], cfg["footprint_area_column"]]
+    needed = ["WASTE_ID", "ISO_2", cfg["size_column"], cfg["category_column"], cfg["footprint_area_column"],
+              *OUTFALL_INPUTS]  # fmt: skip
     plants = gpd.read_file(path, layer=layers["points"], columns=needed, engine="pyogrio")
-    found = release_columns(plants, cfg)
+    found = release_columns(plants, plants[OUTFALL_INPUTS], cfg)
     summary = release_summary(found, plants["ISO_2"])
     with pd.option_context("display.width", 200, "display.max_rows", 600, "display.float_format", "{:.3f}".format):
         print(summary.to_string(index=False))
@@ -819,7 +841,7 @@ def main():
 
     from ..starter import load_config
 
-    parser = argparse.ArgumentParser(description="Option 3: its columns added to the existing release file")
+    parser = argparse.ArgumentParser(description="River flow and dilution at the outfall, added to the release file")
     parser.add_argument("command", choices=["release"])
     parser.add_argument("--dry-run", action="store_true", help="the summary only, write nothing")
     args = parser.parse_args()

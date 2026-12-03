@@ -112,7 +112,7 @@ def run(cfg, *cells_or_points):
 
 
 def test_a_creek_reaches_the_tributary_and_the_larger_river_within_the_radius(tmp_path):
-    cfg = write_world(tmp_path, *base_world())
+    cfg = write_world(tmp_path, *base_world(), main_option="larger_river")
     row = run(cfg, (10, 2)).iloc[0]
     assert os.environ["GDAL_CACHEMAX"] == str(cfg["gdal_cache_mb"])  # a small raster cache in every worker
     assert (row["DIS_TYPE"], row["DIS_CHECK"]) == (dis.RIVER, dis.PASSED)
@@ -132,7 +132,8 @@ def test_a_creek_reaches_the_tributary_and_the_larger_river_within_the_radius(tm
 
 
 def test_the_radius_and_the_main_option(tmp_path):
-    cfg = write_world(tmp_path, *base_world(), larger_river_radius_km=3.0, main_option="first_river")
+    cfg = write_world(tmp_path, *base_world(), larger_river_radius_km=3.0)
+    assert cfg["main_option"] == "first_river"  # the release's outfall: the first river downhill (3 Dec 2026)
     row = run(cfg, (10, 2)).iloc[0]
     assert row["LARGE_HYRIV_ID"] == 2 and row["HYRIV_ID"] == 5 and row["RIVER_DIS"] == 0.5
     cfg = write_world(tmp_path, *base_world(), larger_river_radius_km=0.5)

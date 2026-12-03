@@ -24,8 +24,9 @@ As the first release (Desktop/log/column_trim.ipynb, Sep 2026), with these chang
 - Where each plant's wastewater reaches a river or the sea (Eren, 30 Nov 2026): the columns of
   ``wwtp.data_merge.discharge`` (section ``discharge``), computed from the plant points: HYRIV_ID and
   RIVER_DIS are now ours for every plant; HydroWASTE's own are HW_HYRIV_ID and HW_RIVER_DIS (``renames``).
-- Option 3's outfall, the river flow there and the dilution (Eren, 3 Dec 2026): OUT_LON to DF_WG22
-  (``wwtp.data_merge.discharge_dilution.release_columns``; WaterGAP 3's values NaN outside its area).
+- The river flow and the dilution at the plant's outfall, the first river downhill (Eren, 3 Dec 2026): Q_MEAN to
+  DF_WG22 (``wwtp.data_merge.discharge_dilution.release_columns``, read at the discharge columns' FIRST_* point;
+  WaterGAP 3's values NaN outside its area).
 - ``weights`` (``weights_from_size``): the Voronoi weight the run used, sqrt(plant size in people), normalised
   within the plant's basin (``HYBAS_ID``), as the format's documentation describes the column. The layer's
   own ``weights`` hold 1/n for weight_method size. The sizes are recomputed with the variant's settings, and
@@ -50,6 +51,7 @@ from shapely import from_wkt, to_wkt
 
 from .data_merge.discharge import OUTPUT_COLUMNS as DISCHARGE_COLUMNS
 from .data_merge.discharge import assign as assign_discharge
+from .data_merge.discharge_dilution import OUTFALL_INPUTS
 from .data_merge.discharge_dilution import RELEASE_COLUMNS as OUTFALL_COLUMNS
 from .data_merge.discharge_dilution import dilution_config
 from .data_merge.discharge_dilution import release_columns as assign_outfalls
@@ -119,8 +121,8 @@ def build(gdf, cfg, sizes=None, discharge=None):
     """The two layers (service areas, points) of the release format from a population layer.
 
     ``sizes``: the plant sizes in people, one per row of ``gdf`` (needed with ``weights_from_size``).
-    ``discharge``: the discharge columns (``wwtp.data_merge.discharge.assign``) and option 3's
-    (``discharge_dilution.release_columns``), one row per row of ``gdf``.
+    ``discharge``: the discharge columns (``wwtp.data_merge.discharge.assign``) and the flow and dilution at the
+    outfall (``discharge_dilution.release_columns``), one row per row of ``gdf``.
     """
     columns, renames = list(cfg["columns"]), dict(cfg["renames"])
     source_of = {**{c: c for c in columns}, **{new: old for old, new in renames.items()}}
@@ -192,8 +194,8 @@ def main():
     source = create_pop_output_paths(cfg)["voronoi"][str(cfg["approach"])]
     target = cfg["paths"]["release_filepath"]
     logger.info("%s -> %s", source, target)
-    # the discharge and option 3's columns first, with only the plant points and option 3's inputs loaded: the
-    # worker processes start as copies
+    # the discharge columns and the flow and dilution at their outfall first, with only the plant points and the
+    # effluent's inputs loaded: the worker processes start as copies
     dil_cfg = dilution_config()
     inputs = ["ISO_2", dil_cfg["size_column"], dil_cfg["category_column"], dil_cfg["footprint_area_column"]]
     table = pyogrio.read_dataframe(source, columns=["WKT_WWTP", *inputs], read_geometry=False)
@@ -201,7 +203,8 @@ def main():
     wkt = wkt.where(wkt.notna() & ~wkt.isin(cfg["missing_text"]), None)
     plants = gpd.GeoSeries(from_wkt(wkt.to_numpy()), crs=pyogrio.read_info(source)["crs"])
     discharge = assign_discharge(plants, load_config(script_name="discharge"))
-    outfalls = assign_outfalls(gpd.GeoDataFrame(table[inputs], geometry=plants.to_numpy(), crs=plants.crs), dil_cfg)
+    outfalls = assign_outfalls(gpd.GeoDataFrame(table[inputs], geometry=plants.to_numpy(), crs=plants.crs),
+                               discharge[OUTFALL_INPUTS], dil_cfg)  # fmt: skip
     discharge = pd.concat([discharge, outfalls.set_axis(discharge.index)], axis=1)
     del table, plants, outfalls
     gdf = gpd.read_file(source, engine="pyogrio")

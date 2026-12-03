@@ -48,10 +48,11 @@ def _layer(cfg):
 
 
 def _outfalls(layer):
-    """Option 3's columns as ``discharge_dilution.release_columns`` returns them: Q_MEAN x for the plant at x."""
+    """The flow and dilution columns as ``discharge_dilution.release_columns`` returns them: Q_MEAN x for the plant
+    at x."""
     out = pd.DataFrame({c: [None] * len(layer) for c in dil.RELEASE_COLUMNS}, index=layer.index)
     out["Q_MEAN"] = np.arange(len(layer), dtype=float)
-    out["OUT_CODE"], out["OUT_WATER"] = dil.FLOW, dil.RIVER
+    out["Q_SOURCE"] = "watergap3"
     return out
 
 
@@ -151,8 +152,8 @@ def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeyp
         seen["points"] = points
         return _discharge(layer)[dis.OUTPUT_COLUMNS].reset_index(drop=True)
 
-    def fake_outfalls(plants, dil_cfg):
-        seen["outfall_plants"] = plants
+    def fake_outfalls(plants, outfall, dil_cfg):
+        seen["outfall_plants"], seen["outfall"] = plants, outfall
         return _outfalls(layer).reset_index(drop=True)
 
     monkeypatch.setattr(rx, "assign_discharge", fake_assign)
@@ -174,6 +175,7 @@ def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeyp
     assert seen["points"].x.tolist() == list(range(len(layer)))  # the plants (WKT_WWTP), not the service areas
     assert seen["outfall_plants"].geometry.x.tolist() == list(range(len(layer)))
     assert {"ISO_2", "2024_zonal_sum", "category_number", "total_area"} <= set(seen["outfall_plants"].columns)
+    assert list(seen["outfall"].columns) == dil.OUTFALL_INPUTS  # read at the first river downhill
     points = gpd.read_file(target, layer=cfg["layers"]["points"])
     assert sorted(points["HYRIV_ID"].tolist()) == [20_000 + x for x in range(len(layer))]
     by = points.set_index("HYRIV_ID")

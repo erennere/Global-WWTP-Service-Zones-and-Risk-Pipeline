@@ -965,10 +965,11 @@ release_export:
   # not computed. SOURCE_ID is new (v3); the rest as in the first release. The discharge columns (HYRIV_ID to
   # LARGE_DIST_KM) are computed for every plant (section discharge, wwtp/data_merge/discharge.py; Eren, 30 Nov
   # 2026), the two discharge points also as WKB (hex text); HydroWASTE's own HYRIV_ID and RIVER_DIS are
-  # HW_HYRIV_ID and HW_RIVER_DIS (renames). OUT_LON to DF_WG22: option 3's outfall (Sukanya's dilution rule), the
-  # river flow there (WaterGAP 3 at 90 m, 2015-2024: mean, driest month, which month, the 12 months; NaN where
-  # the flow is not WaterGAP 3's, i.e. outside Europe so far), WaterGAP 2.2 on the same cell (HydroRIVERS), the
-  # effluent and the dilution factors (section discharge_dilution, release_columns; Eren, 3 Dec 2026)
+  # HW_HYRIV_ID and HW_RIVER_DIS (renames). Q_MEAN to DF_WG22: the river flow at the outfall, the first river
+  # downhill (FIRST_*; placed without any flow, Eren 3 Dec 2026): WaterGAP 3 at 90 m, 2015-2024 (mean, driest month,
+  # which month, the 12 months; NaN where the flow is not WaterGAP 3's, i.e. outside Europe so far), WaterGAP 2.2
+  # on the same cell (HydroRIVERS), the effluent and the dilution factors (section discharge_dilution,
+  # release_columns)
   columns: [
     'WASTE_ID', 'WKT_WWTP', 'ISO_2', 'HYBAS_ID', 'HW_WASTE_ID', 'SOURCE', 'ORG_ID', 'WWTP_NAME', 'COUNTRY',
     'CNTRY_ISO', 'QUAL_LOC', 'STATUS', 'POP_SERVED', 'QUAL_POP', 'LEVEL',
@@ -976,7 +977,6 @@ release_export:
     'FIRST_HYRIV_ID', 'FIRST_RIVER_DIS', 'FIRST_LON', 'FIRST_LAT', 'FIRST_WKB',
     'LARGE_HYRIV_ID', 'LARGE_RIVER_DIS', 'LARGE_LON', 'LARGE_LAT', 'LARGE_WKB', 'LARGE_DIST_KM',
     'HW_HYRIV_ID', 'HW_RIVER_DIS',
-    'OUT_LON', 'OUT_LAT', 'OUT_WKB', 'OUT_HYRIV_ID', 'OUT_WATER', 'OUT_CODE', 'OUT_PATH_KM',
     'Q_MEAN', 'Q_LOW', 'Q_LOW_MONTH', 'Q_M01', 'Q_M02', 'Q_M03', 'Q_M04', 'Q_M05', 'Q_M06', 'Q_M07', 'Q_M08',
     'Q_M09', 'Q_M10', 'Q_M11', 'Q_M12', 'Q_SOURCE', 'Q_GRID', 'UPA_KM2', 'Q_WG22', 'W_M3S', 'DF_MEAN', 'DF_LOW',
     'DF_WG22', 'epsg',
@@ -1071,8 +1071,10 @@ discharge:
   # Larger river: from the first river downstream while the reach comes within this distance of the plant, the
   # reach with the largest discharge (HydroWASTE's radius: 10 km)
   larger_river_radius_km: 10
-  # Which option fills HYRIV_ID and RIVER_DIS: first_river (downhill only) or larger_river
-  main_option: 'larger_river'
+  # Which option fills HYRIV_ID and RIVER_DIS: first_river (downhill only) or larger_river. first_river (Eren, 3 Dec
+  # 2026): the release's outfall is the nearest river downhill (75 % on the real outfall's reach in the validation,
+  # the 10 km larger river 7 %); its flow and dilution are read there (discharge_dilution release_columns)
+  main_option: 'first_river'
   # Plants are traced in blocks of this many degrees (one raster window each)
   block_deg: 1
   # GDAL raster block cache per worker process, MB (GDAL's default, a share of the node's memory in each of the
@@ -1135,8 +1137,8 @@ discharge_dilution:
     hydrowaste: '{data_dir}/validation_data/outfalls/hydrowaste/HydroWASTE_v10.zip'
     hydrolakes_zip: '{data_dir}/validation_data/outfalls/hydrolakes/HydroLAKES_polys_v10_shp.zip'
     hydrolakes: '{data_dir}/hydrolakes_min_area.gpkg'
-    # dilution_release's summary: counts per code, water, flow source and grid; per country the shares of
-    # plants with a dilution factor below 5 and 10
+    # dilution_release's summary: counts per flow source and grid; per country the shares of plants with a
+    # dilution factor below 5 and 10
     release_report: '{data_dir}/release/dilution_release_report.csv'
 
 # River flow from WaterGAP 3 on the HydroSHEDS network (wwtp/data_merge/river_flow.py; Eren, 2 Dec 2026): every
@@ -2383,7 +2385,8 @@ workflow:
   # wastewater_join; the text overlay: 'annotation_overlay' = download_bing_annotate)
   # download_pop, and the plant list v3 ('work_list' = national_plants + make_work_list;
   # 'plants_v3' = make_plants_v3), 'discharge_release' (the discharge columns added to the existing
-  # release file) and 'dilution_release' (option 3's columns added to it). A run takes their outputs as they are and
+  # release file) and 'dilution_release' (the flow and dilution at the outfall added to it). A run takes their
+  # outputs as they are and
   # never schedules them, unless they are listed here or named for one run:
   #   snakemake analysis --config run_once=annotations,download_pop   (targets before --config)
   # Their outputs must then exist (all_annotated_v2.gpkg, the download_pop stamp).
