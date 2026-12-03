@@ -235,7 +235,7 @@ def test_the_release_file_gets_the_columns_in_place_once(tmp_path):
     rx["paths"] = {**rx["paths"], "release_filepath": str(path)}
     from wwtp.data_merge.discharge_dilution import RELEASE_COLUMNS as OUTFALL_COLUMNS
 
-    # the first release's columns: neither ours nor option 3's (dilution_release adds those later)
+    # the first release's columns: neither ours nor the outfall's (outfall_release adds those later)
     old = [c for c in rx["columns"] if c not in dis.OUTPUT_COLUMNS and c not in ("HW_HYRIV_ID", "HW_RIVER_DIS")]
     old = [c for c in old if c not in OUTFALL_COLUMNS]
     old = old[: old.index("epsg")] + ["HYRIV_ID", "RIVER_DIS"] + old[old.index("epsg") :]  # the first release's

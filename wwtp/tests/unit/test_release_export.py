@@ -8,7 +8,7 @@ from shapely.geometry import Point
 
 from wwtp import release_export as rx
 from wwtp.data_merge import discharge as dis
-from wwtp.data_merge import discharge_dilution as dil
+from wwtp.data_merge import outfall as of
 from wwtp.starter import load_config
 
 pytestmark = pytest.mark.unit
@@ -19,8 +19,7 @@ FACILITY = "Identification de l'installation/ Facility Identification"
 def _layer(cfg):
     """A population layer with every column the export reads: one plant per source dataset."""
     renames = {new: old for old, new in cfg["renames"].items()}
-    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"], *dis.OUTPUT_COLUMNS,
-               *dil.RELEASE_COLUMNS}  # fmt: skip
+    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"], *dis.OUTPUT_COLUMNS, *of.COLUMNS}
     columns = [renames[c] if c in renames else c for c in cfg["columns"] if c not in derived]
     columns += list(cfg["hw_id_columns"])
     columns += [c for rule in cfg["sources"] for c in [*rule["present"], *rule["id_columns"], *rule["where"]]]
@@ -48,22 +47,24 @@ def _layer(cfg):
 
 
 def _outfalls(layer):
-    """The flow and dilution columns as ``discharge_dilution.release_columns`` returns them: Q_MEAN x for the plant
-    at x."""
-    out = pd.DataFrame({c: [None] * len(layer) for c in dil.RELEASE_COLUMNS}, index=layer.index)
-    out["Q_MEAN"] = np.arange(len(layer), dtype=float)
-    out["Q_SOURCE"] = "watergap3"
+    """The outfall's columns as ``outfall.release_columns`` returns them: Q_MEAN x and the outfall's reach 30_000 + x
+    (a reported one) for the plant at x."""
+    n = len(layer)
+    out = pd.DataFrame({c: [None] * n for c in [*of.COLUMNS, *of.REACH_COLUMNS]}, index=layer.index)
+    out["Q_MEAN"] = np.arange(n, dtype=float)
+    out["Q_SOURCE"], out["OUT_SOURCE"], out["DEST_CODE"] = "watergap3", "UWWTD", "river"
+    out["HYRIV_ID"] = pd.array([30_000 + x for x in range(n)], dtype="Int64")
     return out
 
 
 def _discharge(layer):
-    """Discharge columns as ``discharge.assign`` returns them (our reach 20_000 + x for the plant at x) and
-    option 3's (_outfalls)."""
+    """Discharge columns as ``discharge.assign`` returns them (the first river 20_000 + x for the plant at x) with
+    the outfall's (_outfalls: its HYRIV_ID), as release_export's main joins them."""
     n = len(layer)
     out = pd.DataFrame({c: [None] * n for c in dis.OUTPUT_COLUMNS}, index=layer.index)
     out["HYRIV_ID"] = out["LARGE_HYRIV_ID"] = out["FIRST_HYRIV_ID"] = [20_000 + x for x in range(n)]
     out["DIS_TYPE"], out["DIS_CHECK"] = dis.RIVER, dis.PASSED
-    return pd.concat([dis.typed(out), _outfalls(layer)], axis=1)
+    return pd.concat([dis.typed(out).drop(columns=of.REACH_COLUMNS), _outfalls(layer)], axis=1)
 
 
 def _by_point(areas):
@@ -136,8 +137,9 @@ def test_our_reach_is_hyriv_id_and_hydrowastes_keeps_the_hw_name():
     layer = _layer(cfg)
     layer.loc[3, "geometry"] = None  # left out: the discharge rows must follow the plants that stay
     by = _by_point(rx.build(layer, cfg, np.ones(9), _discharge(layer))[0])
-    assert by.loc["POINT (5 0)", "HYRIV_ID"] == 20_005 and by.loc["POINT (5 0)", "HW_HYRIV_ID"] == 10_005
-    assert by.loc["POINT (8 0)", "HYRIV_ID"] == 20_008
+    # HYRIV_ID: the outfall's reach (reported first); the first river downhill stays FIRST_HYRIV_ID
+    assert by.loc["POINT (5 0)", "HYRIV_ID"] == 30_005 and by.loc["POINT (5 0)", "HW_HYRIV_ID"] == 10_005
+    assert by.loc["POINT (5 0)", "FIRST_HYRIV_ID"] == 20_005 and by.loc["POINT (8 0)", "HYRIV_ID"] == 30_008
     assert str(by["HYRIV_ID"].dtype) == "Int64" and (by["DIS_CHECK"] == dis.PASSED).all()
 
 
@@ -152,8 +154,8 @@ def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeyp
         seen["points"] = points
         return _discharge(layer)[dis.OUTPUT_COLUMNS].reset_index(drop=True)
 
-    def fake_outfalls(plants, outfall, dil_cfg):
-        seen["outfall_plants"], seen["outfall"] = plants, outfall
+    def fake_outfalls(plants, discharge, out_cfg):
+        seen["outfall_plants"], seen["outfall"], seen["cfg"] = plants, discharge, out_cfg
         return _outfalls(layer).reset_index(drop=True)
 
     monkeypatch.setattr(rx, "assign_discharge", fake_assign)
@@ -171,12 +173,33 @@ def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeyp
         return c
 
     monkeypatch.setattr(rx, "load_config", load)
+    real_outfall_config = rx.outfall_config
+
+    def outfall_config():
+        c = real_outfall_config()
+        c["canals"]["paths"] = {**c["canals"]["paths"], "canals": str(tmp_path / "canals.gpkg")}
+        return c
+
+    monkeypatch.setattr(rx, "outfall_config", outfall_config)
+    with pytest.raises(FileNotFoundError, match="snakemake osm_canals"):  # no canals: stops before any work
+        rx.main()
+    assert "points" not in seen
+    (tmp_path / "canals.gpkg").touch()
     rx.main()
     assert seen["points"].x.tolist() == list(range(len(layer)))  # the plants (WKT_WWTP), not the service areas
     assert seen["outfall_plants"].geometry.x.tolist() == list(range(len(layer)))
-    assert {"ISO_2", "2024_zonal_sum", "category_number", "total_area"} <= set(seen["outfall_plants"].columns)
-    assert list(seen["outfall"].columns) == dil.OUTFALL_INPUTS  # read at the first river downhill
+    plants = seen["outfall_plants"]
+    assert {"ISO_2", "2024_zonal_sum", "category_number", "total_area", *of.LINK_COLUMNS} <= set(plants.columns)
+    # the links to the reported data as the export writes them: UWWTD code, source and its ID, HydroWASTE ID
+    assert plants["uwwCode"].tolist()[3] == "DETP_1" and pd.isna(plants["uwwCode"].tolist()[8])  # '<NA>': none
+    assert plants["SOURCE_DS"].tolist()[8] == "CA_WSER" and plants["SOURCE_ID"].tolist()[8] == "24705"
+    assert plants["HW_WASTE_ID"].tolist()[5] == "25391.0"
+    assert list(seen["outfall"].columns) == of.DISCHARGE_INPUTS  # the modelled outfall: discharge's columns
+    assert {"validation", "dilution", "canals"} <= set(seen["cfg"])
     points = gpd.read_file(target, layer=cfg["layers"]["points"])
-    assert sorted(points["HYRIV_ID"].tolist()) == [20_000 + x for x in range(len(layer))]
+    assert sorted(points["HYRIV_ID"].tolist()) == [30_000 + x for x in range(len(layer))]  # the outfall's reach
     by = points.set_index("HYRIV_ID")
-    assert [by.loc[20_000 + x, "Q_MEAN"] for x in range(len(layer))] == list(range(len(layer)))
+    assert [by.loc[30_000 + x, "Q_MEAN"] for x in range(len(layer))] == list(range(len(layer)))
+    assert (points["OUT_SOURCE"] == "UWWTD").all() and sorted(points["FIRST_HYRIV_ID"]) == sorted(
+        20_000 + x for x in range(len(layer))
+    )

@@ -662,10 +662,14 @@ def patch_release(cfg, release_cfg, dry_run):
         areas, points = areas.rename(columns=hw), points.rename(columns=hw)
     for c in OUTPUT_COLUMNS:
         areas[c], points[c] = found[c].set_axis(areas.index), found[c].set_axis(points.index)
-    from .discharge_dilution import RELEASE_COLUMNS as OUTFALL_COLUMNS  # here: that module imports this one
+    from .outfall import COLUMNS as OUTFALL_COLUMNS  # here: that module imports this one
 
-    # option 3's columns (stage dilution_release) only once a file has them
+    # the outfall's columns (stage outfall_release) only once a file has them; they were read at the discharge
+    # columns of before (and HYRIV_ID / RIVER_DIS name the outfall's reach): outfall_release must run again
     columns = [c for c in release_cfg["columns"] if c not in OUTFALL_COLUMNS or c in areas.columns]
+    if OUTFALL_COLUMNS[0] in areas.columns:
+        logger.warning("%s has the outfall columns: run outfall_release again (they and HYRIV_ID / RIVER_DIS follow "
+                       "the discharge columns written now)", path)  # fmt: skip
     areas = areas[[*columns, areas.geometry.name]]
     points = points[[*[c for c in columns if c != "WKT_WWTP"], "WKT_SERVICE_AREA", points.geometry.name]]
     with atomic_output(cfg["paths"]["report"]) as tmp:

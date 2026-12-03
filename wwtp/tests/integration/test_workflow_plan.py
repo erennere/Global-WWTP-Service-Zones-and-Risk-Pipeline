@@ -27,6 +27,8 @@ def work(tmp_path, monkeypatch):
         wf.config("sweep_validation")["paths"]["eu_ref_filepath"],  # pipeline input of the sweep validation
         wf.config("discharge")["paths"]["rivers"],  # pipeline input of the discharge columns and their validation
         wf.config("river_flow")["paths"]["watergap3"],  # copied by hand: input of the discharge validation
+        wf.config("osm_canals")["paths"]["canals"],  # downloaded once (osm_canals): input of the outfall columns
+        wf.config("osm_canals")["paths"]["canals_info"],
     ):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, "a").close()
@@ -241,20 +243,46 @@ def test_the_validation_reruns_alone_for_the_watergap3_flows(work):
     assert jobs == {"hydrography90m", "discharge_validation"}
 
 
-def test_option_3s_columns_go_into_the_existing_release_alone(work):
-    """dilution_release, named for one run, patches the release file in place: nothing else runs."""
+def test_the_outfall_goes_into_the_existing_release_after_the_canals_then_the_validation_alone(work):
+    """The cluster's state on 3 Dec: the release patched, the validation run, no OSM canals yet. The first command
+    downloads the canals and patches the release file in place (outfall_release, named for one run), nothing else:
+    the canals are no input of release_export, so their download does not make the release again; the second (the
+    release file now newer than the canals) runs the validation alone."""
     import hashlib
     import json
+    import time
 
     rx = wf.config("release_export", wf.release_variant())
     sources = wf.config("discharge_validation")["sources"]
     truth = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:8])
-    for path in [wf.stamp("hydrosheds"), truth, rx["paths"]["release_filepath"], wf.stamp("hydrography90m")]:
+    out = wf.config("discharge_validation")["paths"]["output_dir"]
+    canals = wf.config("osm_canals")["paths"]
+    for path in (canals["canals"], canals["canals_info"]):  # not downloaded yet
+        os.remove(path)
+    for path in [wf.stamp("hydrosheds"), truth]:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, "a").close()
-    result, jobs = _plan(work, "dilution_release", "--rerun-triggers", "mtime", "--config", "run_once=dilution_release")
+    os.utime(wf.config("river_flow")["paths"]["watergap3"])
+    time.sleep(1.1)
+    for path in [rx["paths"]["release_filepath"], wf.stamp("hydrography90m")] + [
+        f"{out}/{name}.csv" for name in ("summary", "plants", "sources", "flows")
+    ]:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+    result, jobs = _plan(work, "osm_canals", "outfall_release", "--rerun-triggers", "mtime", "--config",
+                         "run_once=outfall_release")  # fmt: skip
     assert result.returncode == 0, result.stderr[-2000:]
-    assert jobs == {"dilution_release"}
+    assert jobs == {"osm_canals", "outfall_release"}
+
+    for path in (canals["canals"], canals["canals_info"]):  # the canals downloaded ...
+        open(path, "a").close()
+    time.sleep(1.1)
+    os.utime(rx["paths"]["release_filepath"])  # ... then the release file patched
+    result, jobs = _plan(work, "discharge_validation", "--rerun-triggers", "mtime")
+    assert result.returncode == 0, result.stderr[-2000:]
+    # canal_check.csv and destination_check.csv are new; the tiles' local rule follows the patched release file
+    # (tiles already there are kept): not the export
+    assert jobs == {"hydrography90m", "discharge_validation"}
 
 
 def test_the_release_is_exported_again_once_its_new_inputs_are_newer(work):

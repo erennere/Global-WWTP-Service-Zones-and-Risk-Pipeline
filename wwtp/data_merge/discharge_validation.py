@@ -52,11 +52,20 @@ reach's river: section river_flow, WaterGAP 3 at 90 m, HydroRIVERS outside it; a
 ``q_hr_true`` (HydroRIVERS on the same cell)). Summaries for all plants, per water body type, per country and for
 the plants HydroWASTE has an outfall for (head to head).
 
+Hanh Nguyen's points (3 Dec 2026; section outfall, wwtp/data_merge/outfall.py): ``modelled_destination`` per plant
+(the first river downhill: river, sea, inland_sink, unresolved; a summary group); canal_check.csv: the canal flag
+(OpenStreetMap canals and drains, osm_canals) against the plants whose real outfall lies on a canal (within the
+outfall's ``canal_on_m``): per distance of ``canal_check_m`` the plants flagged, precision and recall, and the share
+of first rivers on the real outfall's reach by flag; destination_check.csv: UWWTD's reported destination against
+the modelled one, plants per pair.
+
 Writes ``paths.output_dir``/plants.csv (one row per plant and candidate), summary.csv, flows.csv (WaterGAP 3 at the
 real outfalls against HydroRIVERS on the same cell (q of the nearest reach x upstream area), by river size
 (DIS_AV_CMS of the reach, ``flow_size_breaks``) and where the flow comes from: median ratio, share within
-``flow_factor``, lowest month over mean) and sources.csv (each truth
+``flow_factor``, lowest month over mean), canal_check.csv, destination_check.csv and sources.csv (each truth
 file: used or why not, its outfalls, the plants linked to it); prints the summaries and the sources.
+
+``linked_truth`` (the real outfalls linked to the plants) also gives outfall its reported outfalls.
 """
 
 from __future__ import annotations
@@ -85,12 +94,15 @@ from ..starter import load_config
 from ..utils import atomic_output, configure_logging, default_cpu_workers, run_with_retry
 from . import discharge as dis
 from . import discharge_dilution as dil
+from . import osm_canals
 
 logger = logging.getLogger(__name__)
 GEOD = Geod(ellps="WGS84")
 # UWWTD dcpWaterBodyType (EIONET data dictionary): what the outfall discharges into
 FRESHWATER, COASTAL, ESTUARY = "FW", "CW", "ES"
 TRUTH_COLUMNS = ["source", "key", "outfall", "lon", "lat", "kind"]
+# UWWTD dcpIrrigation of an outfall (IR irrigation, IN infiltration, OT other; empty: none), for its destination
+USE = "use"
 # the plant's own location as the truth source reports it (UWWTD), to tell outfalls reported at the plant
 REPORTED_PLANT = ["plant_lon", "plant_lat"]
 SOURCE_COLUMNS = ["truth", "input", "status", "outfalls", "new_codes"]
@@ -168,10 +180,11 @@ def uwwtd_call(zip_path, call, cfg):
     """One UWWTD call: its active discharge points (TRUTH_COLUMNS) with the plant's reported location
     (REPORTED_PLANT), and the number of inactive points left out."""
     p = read_table(zip_path, call["points"], cfg)
-    need(p, ["uwwcode", "dcpcode", "dcpwaterbodytype", "dcpstate"], call["points"])
+    need(p, ["uwwcode", "dcpcode", "dcpwaterbodytype", "dcpstate", "dcpirrigation"], call["points"])
     lon, lat = lonlat(p, "dcp", call["points"])
     out = pd.DataFrame({"source": "UWWTD", "key": codes(p["uwwcode"]), "outfall": codes(p["dcpcode"]), "lon": lon,
-                        "lat": lat, "kind": codes(p["dcpwaterbodytype"]).str.upper()})  # fmt: skip
+                        "lat": lat, "kind": codes(p["dcpwaterbodytype"]).str.upper(),
+                        USE: codes(p["dcpirrigation"]).str.upper()})  # fmt: skip
     inactive = codes(p["dcpstate"]).str.lower().isin([v.lower() for v in cfg["uwwtd_inactive"]])
     out = out[~inactive.to_numpy()]
     out = out[out["key"].ne("")].dropna(subset=["lon", "lat"])
@@ -181,7 +194,7 @@ def uwwtd_call(zip_path, call, cfg):
     located = pd.DataFrame({"key": codes(q["uwwcode"]), "plant_lon": qlon, "plant_lat": qlat})
     located = located.dropna(subset=REPORTED_PLANT).drop_duplicates("key").set_index("key")
     out = out.join(located, on="key")
-    return out[[*TRUTH_COLUMNS, *REPORTED_PLANT]].reset_index(drop=True), int(inactive.sum())
+    return out[[*TRUTH_COLUMNS, USE, *REPORTED_PLANT]].reset_index(drop=True), int(inactive.sum())
 
 
 def load_uwwtd(cfg):
@@ -208,7 +221,7 @@ def load_uwwtd(cfg):
         log("UWWTD %s: %s (%d outfalls, %d new plant codes)", call["file"], line["status"], line["outfalls"],
             line["new_codes"])  # fmt: skip
         lines.append(line)
-    empty = pd.DataFrame(columns=[*TRUTH_COLUMNS, *REPORTED_PLANT, "input"])
+    empty = pd.DataFrame(columns=[*TRUTH_COLUMNS, USE, *REPORTED_PLANT, "input"])
     return (pd.concat(parts, ignore_index=True) if parts else empty), lines
 
 
@@ -407,7 +420,7 @@ def nearest_reaches(lon, lat, max_m, cfg):
 # Candidates                                                                  #
 # --------------------------------------------------------------------------- #
 def ours(points, cfg, radius_km):
-    """Our method with the larger-river radius ``radius_km``: reach, point and type per plant."""
+    """Our method with the larger-river radius ``radius_km``: reach, point, type and the safety check per plant."""
     dcfg = {**cfg["discharge"], "larger_river_radius_km": float(radius_km)}
     found = dis.assign(points, dcfg)
     river = found["LARGE_HYRIV_ID"].notna()
@@ -416,6 +429,7 @@ def ours(points, cfg, radius_km):
         "lon": found["LARGE_LON"].where(river, found["FIRST_LON"]),
         "lat": found["LARGE_LAT"].where(river, found["FIRST_LAT"]),
         "type": found["DIS_TYPE"],
+        "check": found["DIS_CHECK"],
     }, index=points.index)  # fmt: skip
 
 
@@ -593,6 +607,7 @@ def summarize(plants, cfg):
     groups += [("water body type", k, g) for k, g in plants.groupby(plants["kind"].fillna("unknown").astype(str))]
     groups += [("country", k, g) for k, g in plants.groupby(plants["ISO_2"].astype(str))]
     groups += [("option 3 code", k, g) for k, g in plants.groupby(plants["dilution_code"].astype(str))]
+    groups += [("modelled destination", k, g) for k, g in plants.groupby(plants["modelled_destination"].astype(str))]
     rows = []
     for group, value, df in groups:
         for name, d in df.groupby("candidate", sort=False):
@@ -615,6 +630,76 @@ def summarize(plants, cfg):
     return pd.DataFrame(rows)
 
 
+def canal_check(truth, points, first, cfg):
+    """How well the canal flag (section outfall) finds the plants whose real outfall lies on a canal or drain
+    (osm_canals): per plant its real outfall as outfall chooses it (away from the plant, into surface water or of
+    no type), on a canal within ``canal_on_m``. The modelled flag at each distance of ``canal_check_m``: a canal
+    within it of the plant and nearer to the plant than the first river downhill (``first``: radius 0). Rows: per
+    distance the plants, those on a canal, those flagged, precision and recall; then the share of plants whose
+    first river is the real outfall's reach (same_reach), by flag (at ``canal_near_m``) and by canal."""
+    from . import outfall
+
+    ocfg, ccfg = cfg["outfall"], cfg["canals"]
+    surface = truth[truth["kind"].isin([FRESHWATER, ESTUARY]) | truth["kind"].isna()]
+    real, _ = outfall.choose_reported(surface, ocfg)
+    columns = ["table", "value", "plants", "on_canal", "flagged", "precision", "recall", "same_reach"]
+    if real.empty:
+        return pd.DataFrame(columns=columns)
+    idx = real.index.to_numpy(int)
+    search = float(ocfg["canal_search_m"])
+    at_outfall = osm_canals.nearest(real["lon"].to_numpy(float), real["lat"].to_numpy(float), search, ccfg)["m"]
+    px, py = points.geometry.x.to_numpy()[idx], points.geometry.y.to_numpy()[idx]
+    at_plant = osm_canals.nearest(px, py, search, ccfg)["m"].to_numpy(float)
+    on = at_outfall.to_numpy(float) <= float(ocfg["canal_on_m"])
+    flon = first["lon"].reindex(points.index[idx]).to_numpy(float)
+    flat = first["lat"].reindex(points.index[idx]).to_numpy(float)
+    to_first = np.full(idx.size, np.nan)
+    has = np.isfinite(flon) & np.isfinite(flat)
+    to_first[has] = GEOD.inv(px[has], py[has], flon[has], flat[has])[2]
+    nearer = ~np.isfinite(to_first) | (at_plant < to_first)
+    rows = []
+    for limit in [float(m) for m in ocfg["canal_check_m"]]:
+        flagged = (at_plant <= limit) & nearer
+        hit = int((flagged & on).sum())
+        rows.append({"table": "flag within m of the plant", "value": limit, "plants": int(idx.size),
+                     "on_canal": int(on.sum()), "flagged": int(flagged.sum()),
+                     "precision": hit / flagged.sum() if flagged.any() else np.nan,
+                     "recall": hit / on.sum() if on.any() else np.nan, "same_reach": np.nan})  # fmt: skip
+    rel = first.reindex(points.index[idx])
+    same = pd.Series(np.nan, index=range(idx.size))
+    scored = rel["reach"].notna().to_numpy() & real["true_reach"].notna().to_numpy()
+    same[scored] = (dis.reach_ids(rel["reach"].to_numpy(dtype=object))[scored]
+                    == dis.reach_ids(real["true_reach"].to_numpy(dtype=object))[scored]).astype(float)  # fmt: skip
+    flagged = (at_plant <= float(ocfg["canal_near_m"])) & nearer
+    for table, mask in (("flag at canal_near_m", flagged), ("real outfall on a canal", on)):
+        for value in (True, False):
+            part = mask == value
+            rows.append({"table": table, "value": value, "plants": int(part.sum()), "on_canal": int((on & part).sum()),
+                         "flagged": int((flagged & part).sum()), "precision": np.nan, "recall": np.nan,
+                         "same_reach": same[part].mean()})  # fmt: skip
+    return pd.DataFrame(rows, columns=columns)
+
+
+def destination_check(truth, first, points, cfg):
+    """Where the wastewater goes, reported (UWWTD's water body type of the outfall outfall would choose, else of one
+    at the plant; its use on land) against modelled (the first river downhill: river, sea, inland_sink, unresolved):
+    plants per pair."""
+    from . import outfall
+
+    ocfg = cfg["outfall"]
+    uwwtd = truth[truth["source"] == "UWWTD"]
+    away, at_plant = outfall.choose_reported(uwwtd, ocfg)
+    chosen = pd.concat([away, at_plant[~at_plant.index.isin(away.index)]])
+    if chosen.empty:
+        return pd.DataFrame(columns=["reported", "modelled", "plants"])
+    plants = points.index[chosen.index.to_numpy(int)]
+    rel = first.reindex(plants)
+    modelled = outfall.modelled_destination(rel["type"].astype(str), rel["check"].astype(str))
+    reported = outfall.destination_of(chosen["kind"], chosen[USE], chosen["true_reach"].astype(float), modelled, ocfg)
+    pairs = pd.DataFrame({"reported": reported, "modelled": modelled})
+    return pairs.groupby(["reported", "modelled"]).size().rename("plants").reset_index()
+
+
 # --------------------------------------------------------------------------- #
 # Run                                                                         #
 # --------------------------------------------------------------------------- #
@@ -623,13 +708,13 @@ def write_sources(sources, out):
         sources.to_csv(tmp, index=False)
 
 
-def run(cfg, release_cfg):
-    path, layer = release_cfg["paths"]["release_filepath"], release_cfg["layers"]["points"]
-    dcfg = cfg["dilution"]
-    points = gpd.read_file(path, layer=layer, engine="pyogrio",
-                           columns=["WASTE_ID", "ISO_2", "uwwCode", "SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID",
-                                    dcfg["size_column"], dcfg["category_column"], dcfg["footprint_area_column"]])  # fmt: skip
-    points = points.to_crs(4326)
+def linked_truth(points, cfg):
+    """The real outfalls linked to ``points`` (the release's plants: WASTE_ID, ISO_2, uwwCode, SOURCE_DS, SOURCE_ID;
+    EPSG:4326; ``plant`` = their position): TRUTH_COLUMNS, USE (UWWTD; empty elsewhere), REPORTED_PLANT, input,
+    plant, WASTE_ID, ISO_2, plant_m (to our plant), reported_plant_m, at_plant and true_reach (the HydroRIVERS
+    reach nearest to an outfall into freshwater, an estuary or of no type within ``snap_m``). Outfalls farther than
+    ``max_outfall_km`` from our plant are left out. Also the sources table (SOURCE_COLUMNS, too_far,
+    plants_linked)."""
     uwwtd, lines = load_uwwtd(cfg)
     wser, line = load_wser(cfg)
     us, us_line = load_us(points, cfg)
@@ -637,12 +722,11 @@ def run(cfg, release_cfg):
     keyed = pd.concat([uwwtd, wser], ignore_index=True).dropna(subset=["key", "lon", "lat"])
     keyed["key"] = keyed["key"].astype(str).str.strip()
     truth = pd.concat([plant_keys(points).merge(keyed, on=["source", "key"]), us], ignore_index=True)
-    out = cfg["paths"]["output_dir"]
-    os.makedirs(out, exist_ok=True)
+    truth[USE] = truth[USE].fillna("").astype(str) if USE in truth.columns else ""
     sources = pd.DataFrame(lines, columns=SOURCE_COLUMNS)
+    sources["too_far"], sources["plants_linked"] = 0, 0
     if truth.empty:
-        write_sources(sources.assign(too_far=0, plants_linked=0), out)
-        raise RuntimeError(f"no real outfall linked to a plant; see {out}/sources.csv")
+        return truth.assign(plant=pd.Series(dtype=int), at_plant=pd.Series(dtype=bool)), sources
     truth["plant"] = truth["plant"].astype(int)
     truth["WASTE_ID"] = points["WASTE_ID"].to_numpy()[truth["plant"].to_numpy()]
     truth["ISO_2"] = points["ISO_2"].to_numpy()[truth["plant"].to_numpy()]
@@ -658,8 +742,7 @@ def run(cfg, release_cfg):
         if not part["plants_linked"].sum():
             logger.warning("%s left out of the validation: no plant linked (%s)", name, "; ".join(part["status"]))
     if truth.empty:
-        write_sources(sources, out)
-        raise RuntimeError(f"no real outfall within max_outfall_km of its plant; see {out}/sources.csv")
+        return truth.assign(at_plant=pd.Series(dtype=bool)), sources
     # at the plant: at our plant point, or at the plant's location as the source reports it
     for c in REPORTED_PLANT:
         truth[c] = pd.to_numeric(truth[c], errors="coerce")
@@ -678,6 +761,22 @@ def run(cfg, release_cfg):
     on_river = truth["kind"].isin([FRESHWATER, ESTUARY]) | truth["kind"].isna()
     snap = nearest_reaches(truth["lon"].where(on_river), truth["lat"].where(on_river), cfg["snap_m"], cfg)
     truth["true_reach"] = snap["reach"].to_numpy()
+    return truth, sources
+
+
+def run(cfg, release_cfg):
+    path, layer = release_cfg["paths"]["release_filepath"], release_cfg["layers"]["points"]
+    dcfg = cfg["dilution"]
+    points = gpd.read_file(path, layer=layer, engine="pyogrio",
+                           columns=["WASTE_ID", "ISO_2", "uwwCode", "SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID",
+                                    dcfg["size_column"], dcfg["category_column"], dcfg["footprint_area_column"]])  # fmt: skip
+    points = points.to_crs(4326)
+    truth, sources = linked_truth(points, cfg)
+    out = cfg["paths"]["output_dir"]
+    os.makedirs(out, exist_ok=True)
+    if not sources["plants_linked"].sum():
+        write_sources(sources, out)
+        raise RuntimeError(f"no real outfall linked to a plant within max_outfall_km; see {out}/sources.csv")
 
     subset = points.loc[np.unique(truth["plant"])]
     table = dis.reach_table(cfg["discharge"])
@@ -688,9 +787,8 @@ def run(cfg, release_cfg):
         found.append(measure("hydrowaste", hw, truth, table, cfg))
     near = nearest(subset, cfg)
     found.append(measure("nearest_reach", near, truth, table, cfg))
-    found.append(
-        measure("mixed", mixed(radii[0] if 0 in radii else ours(subset.geometry, cfg, 0), near), truth, table, cfg)
-    )
+    first = radii[0] if 0 in radii else ours(subset.geometry, cfg, 0)
+    found.append(measure("mixed", mixed(first, near), truth, table, cfg))
     option3, option3_columns, lakes_line = dilution(subset, cfg)
     found.append(measure("dilution", option3, truth, table, cfg))
     extra = pd.DataFrame([hw_line, lakes_line]).assign(too_far=0, plants_linked=0)
@@ -700,14 +798,22 @@ def run(cfg, release_cfg):
     for name, column in (("dilution_code", "DIL_CODE"), ("dilution_df", "DIL_DF"), ("dilution_df_low", "DIL_DF_LOW"),
                          ("dilution_flow", "DIL_FLOW")):  # fmt: skip
         plants[name] = plants["plant"].map(option3_columns[column])
+    from . import outfall
+
+    destination = pd.Series(outfall.modelled_destination(first["type"].astype(str), first["check"].astype(str)),
+                            index=first.index)  # fmt: skip
+    plants["modelled_destination"] = plants["plant"].map(destination)
     plants, flow_table = point_flows(plants, table, cfg)
     summary = summarize(plants, cfg)
+    canals = canal_check(truth, points, first, cfg)
+    destinations = destination_check(truth, first, points, cfg)
     with atomic_output(os.path.join(out, "plants.csv")) as tmp:
         plants.to_csv(tmp, index=False)
     with atomic_output(os.path.join(out, "summary.csv")) as tmp:
         summary.to_csv(tmp, index=False)
-    with atomic_output(os.path.join(out, "flows.csv")) as tmp:
-        flow_table.to_csv(tmp, index=False)
+    for name, df in (("flows", flow_table), ("canal_check", canals), ("destination_check", destinations)):
+        with atomic_output(os.path.join(out, f"{name}.csv")) as tmp:
+            df.to_csv(tmp, index=False)
     with pd.option_context("display.width", 250, "display.max_columns", 30, "display.float_format", "{:.3f}".format):
         for group in ("all", "head to head with HydroWASTE"):
             print(
@@ -722,8 +828,10 @@ def run(cfg, release_cfg):
         print(
             f"\n== river flow at the real outfalls: WaterGAP 3 at 90 m vs HydroRIVERS\n{flow_table.to_string(index=False)}"
         )
+        print(f"\n== canal flag against the real outfalls on canals\n{canals.to_string(index=False)}")
+        print(f"\n== where the wastewater goes: reported against modelled\n{destinations.to_string(index=False)}")
         print(f"\n== sources\n{sources.to_string(index=False)}")
-    print(f"\nwritten: {out}/plants.csv, {out}/summary.csv, {out}/flows.csv, {out}/sources.csv")
+    print(f"\nwritten: {out}/plants.csv, summary.csv, flows.csv, canal_check.csv, destination_check.csv, sources.csv")
     return plants, summary, sources
 
 
@@ -739,6 +847,7 @@ def main():
     cfg["dilution"] = load_config(script_name="discharge_dilution") | {
         "discharge": cfg["discharge"], "river_flow": load_config(script_name="river_flow")
     }  # fmt: skip
+    cfg["outfall"], cfg["canals"] = load_config(script_name="outfall"), load_config(script_name="osm_canals")
     run(cfg, load_config(script_name="release_export"))
 
 

@@ -356,17 +356,17 @@ def test_where_hydrosheds_lacks_the_accumulation_the_tiles_take_over(tmp_path):
     assert mouth["q"].tolist() == pytest.approx([0.2], rel=1e-4)
 
 
-def test_the_release_columns_are_read_at_the_first_river_downhill(tmp_path):
+def test_the_release_columns_are_read_at_the_outfall(tmp_path):
     months = 0.2 * (1 + 0.5 * np.sin(np.linspace(0, 2 * np.pi, 12, endpoint=False)))
     (tmp_path / "wg3").mkdir()
     (tmp_path / "hr").mkdir()
     cfg = setup(tmp_path / "wg3", land=False, flow_source="watergap3")
     watergap3_file(cfg["river_flow"]["paths"]["watergap3"], months)
     pts = plants((20, 25, 10_800, 5, 0), (10, 2, 500, 5, 0), (30, 30, 500, 5, 0))
-    # discharge's outfalls: M (reach 2) for the first, T (reach 5) for the second, the sea for the third
-    outfall = pd.DataFrame({"FIRST_LON": [lon3(42), lon3(17), np.nan], "FIRST_LAT": [lat3(20), lat3(10), np.nan],
-                            "FIRST_HYRIV_ID": [2, 5, None], "DIS_TYPE": [dis.RIVER, dis.RIVER, dis.SEA]})  # fmt: skip
-    out = dil.release_columns(pts, outfall, cfg)
+    # the outfalls: on M (reach 2) for the first, on T (reach 5) for the second, the sea for the third
+    lon, lat = [lon3(42), lon3(17), np.nan], [lat3(20), lat3(10), np.nan]
+    reach, river = [2.0, 5.0, np.nan], [True, True, False]
+    out = dil.release_columns(pts, lon, lat, reach, river, cfg)
     assert list(out.columns) == dil.RELEASE_COLUMNS and out.index.equals(pts.index)
     row = out.iloc[0]
     assert (row["Q_SOURCE"], row["Q_GRID"]) == ("watergap3", "3s")
@@ -383,44 +383,8 @@ def test_the_release_columns_are_read_at_the_first_river_downhill(tmp_path):
     assert sea["W_M3S"] > 0  # the effluent is known for every plant
     # the same outfalls where the flow is not WaterGAP 3's (outside its area): its values NaN, the rest there
     cfg = setup(tmp_path / "hr", land=False, flow_source="hydrorivers")
-    row = dil.release_columns(pts, outfall, cfg).iloc[0]
+    row = dil.release_columns(pts, lon, lat, reach, river, cfg).iloc[0]
     assert row["Q_SOURCE"] == "hydrorivers"
     for column in ["Q_MEAN", "Q_LOW", *dil.RELEASE_MONTHS, "DF_MEAN", "DF_LOW"]:
         assert pd.isna(row[column]), column
     assert pd.isna(row["Q_LOW_MONTH"]) and row["Q_WG22"] > 0 and row["DF_WG22"] > 1
-
-
-@pytest.mark.real_atomic_output  # both layers go to a new file that replaces the old one
-def test_the_release_file_gets_the_flow_and_dilution_columns_in_place(tmp_path):
-    from wwtp import release_export as rx_module
-
-    cfg = setup(tmp_path, land=False, flow_source="watergap3")
-    watergap3_file(cfg["river_flow"]["paths"]["watergap3"], np.full(12, 0.2))
-    cfg["paths"] = {**cfg["paths"], "release_report": str(tmp_path / "report.csv")}
-    rx = load_config("release_export")
-    path = tmp_path / "release.gpkg"
-    rx["paths"] = {**rx["paths"], "release_filepath": str(path)}
-    columns = [c for c in rx["columns"] if c not in dil.RELEASE_COLUMNS]  # the release before these columns
-    where = [Point(lon3(25), lat3(20)), Point(30.0, 10.0)]  # in the made-up world; far outside any data
-    data = {c: [None, None] for c in columns}
-    data.update({"WASTE_ID": [0, 1], "ISO_2": ["DE", "DE"], "2024_zonal_sum": [10_800.0, 500.0],
-                 "category_number": [5, 5], "total_area": [0.0, 0.0], "WKT_WWTP": [p.wkt for p in where],
-                 "FIRST_LON": [lon3(42), None], "FIRST_LAT": [lat3(20), None], "FIRST_HYRIV_ID": [2, None],
-                 "DIS_TYPE": [dis.RIVER, dis.NONE]})  # fmt: skip
-    areas = gpd.GeoDataFrame(data, geometry=[p.buffer(0.001) for p in where], crs=4326)
-    points = gpd.GeoDataFrame(areas.drop(columns=["WKT_WWTP", "geometry"]), geometry=where, crs=4326)
-    points["WKT_SERVICE_AREA"] = areas.geometry.to_wkt()
-    rx_module.write(areas, points, rx, str(path))
-
-    dil.patch_release(cfg, rx, dry_run=True)
-    assert "Q_MEAN" not in pyogrio.read_info(path, layer=rx["layers"]["points"])["fields"]  # nothing written
-    for _ in range(2):  # a second run gives the same file
-        dil.patch_release(cfg, rx, dry_run=False)
-        a = gpd.read_file(path, layer=rx["layers"]["areas"])
-        p = gpd.read_file(path, layer=rx["layers"]["points"])
-        assert list(a.columns) == [*rx["columns"], "geometry"]
-        assert list(p.columns) == [c for c in rx["columns"] if c != "WKT_WWTP"] + ["WKT_SERVICE_AREA", "geometry"]
-        assert p["Q_SOURCE"].tolist()[0] == "watergap3" and pd.isna(p["Q_SOURCE"].iloc[1])
-        assert p["Q_MEAN"].iloc[0] > 0 and pd.isna(p["Q_MEAN"].iloc[1]) and a["Q_MEAN"].iloc[0] == p["Q_MEAN"].iloc[0]
-    report = pd.read_csv(tmp_path / "report.csv")
-    assert {"Q_SOURCE", "Q_GRID", "share below 5", "share below 10"} == set(report["column"])

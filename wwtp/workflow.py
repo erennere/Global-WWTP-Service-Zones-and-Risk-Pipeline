@@ -44,7 +44,7 @@ ONE_TIME_STAGES = {
     # the discharge columns added to the existing release file, in place (no rerun of release_export)
     "discharge_release": ("discharge_release",),
     # the river flow and dilution at the outfall added to the existing release file, in place
-    "dilution_release": ("dilution_release",),
+    "outfall_release": ("outfall_release",),
 }
 
 

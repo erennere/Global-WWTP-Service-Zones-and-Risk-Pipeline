@@ -10,7 +10,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point
 
 from wwtp.data_merge import discharge_validation as dv
 from wwtp.starter import load_config
@@ -38,6 +38,7 @@ def setup(tmp_path, radii=(0, 1, 10)):
                                                            "flow_source": "hydrorivers"}  # fmt: skip
     cfg["dilution"]["paths"] = {**cfg["dilution"]["paths"], "hydrowaste": cfg["paths"]["hydrowaste"],
                                 "hydrolakes_zip": str(tmp_path / "lakes.zip"), "hydrolakes": str(tmp_path / "lakes.gpkg")}  # fmt: skip
+    cfg["outfall"], cfg["canals"] = load_config("outfall"), canals(tmp_path)
     plants = [  # cell (row, col), uwwCode, SOURCE_DS, SOURCE_ID, HW_WASTE_ID
         ((10, 2), "DE1", "UWW", "DE1", "7.0"),  # creek -> T
         ((40, 44), "DE2", "UWW", "DE2", None),  # -> M
@@ -63,6 +64,7 @@ def setup(tmp_path, radii=(0, 1, 10)):
         "uwwCode": ["DE1", "DE2", "DE3", "DE2", "DE1"], "dcpCode": ["o1", "o2", "o3", "o2b", "o1_old"],
         "dcpLatitude": [lat3(10), lat3(40), lat3(20), 49.93, 49.5], "dcpLongitude": [lon15(3), lon15(8), lon3(30), 8.04, 8.5],
         "dcpWaterBodyType": ["FW", "FW", "fw", "FW", "FW"], "dcpState": ["Yes", "Yes", "Yes", "Yes", "No"],
+        "dcpIrrigation": ["", "", "", "", "IR"],
     })  # fmt: skip
     plants_table = pd.DataFrame({"UWWCODE": ["DE2"], "UWWLATITUDE": [49.93], "UWWLONGITUDE": [8.04]})
     with zipfile.ZipFile(os.path.join(cfg["paths"]["uwwtd_dir"], "UWWTD_ref2022_Art15_reported.zip"), "w") as zf:
@@ -87,6 +89,18 @@ def setup(tmp_path, radii=(0, 1, 10)):
         )
     write_echo(cfg)
     return cfg, rx
+
+
+def canals(tmp_path, lines=None):
+    """osm_canals' settings and file: by default one canal in row 20 from column 4 (2 cells, 120 m, east of the
+    Canadian plant) to column 16, next to T (Canada's real outfall, on T in row 20, lies on it)."""
+    ccfg = load_config("osm_canals")
+    ccfg["paths"] = {**ccfg["paths"], "canals": str(tmp_path / "canals.gpkg")}
+    lines = [LineString([(lon3(4), lat3(20)), (lon3(16), lat3(20))])] if lines is None else lines
+    gdf = gpd.GeoDataFrame({"osm_type": ["way"] * len(lines), "osm_id": range(1, len(lines) + 1),
+                            "kind": ["canal"] * len(lines), "name": [None] * len(lines)}, geometry=lines, crs=4326)  # fmt: skip
+    gdf.to_file(ccfg["paths"]["canals"], layer="canals", driver="GPKG")
+    return ccfg
 
 
 def write_echo(cfg):
@@ -175,6 +189,22 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
     assert lines.loc["wser.csv", "outfalls"] == 2  # 4711's point of entry, 4712's final discharge point
     assert "unknown" in set(summary.loc[summary["group"] == "water body type", "value"])  # Canada, US
     assert (tmp_path / "out" / "sources.csv").exists()
+    # the modelled destination of every plant: the first river downhill, which passed its check
+    assert set(summary.loc[summary["group"] == "modelled destination", "value"]) == {"river"}
+    # the canal flag against the real outfalls on canals: Canada's lies on the canal; the canal is 120 m from its
+    # plant and nearer than T: flagged from 250 m, not at 100 m
+    canal = pd.read_csv(tmp_path / "out" / "canal_check.csv")
+    flag = canal[canal["table"] == "flag within m of the plant"]
+    flag = flag.set_index(flag["value"].astype(float))
+    assert flag.loc[250.0, "on_canal"] == 1 and flag.loc[250.0, "flagged"] == 1
+    assert flag.loc[250.0, "precision"] == 1 and flag.loc[250.0, "recall"] == 1
+    assert flag.loc[100.0, "flagged"] == 0 and flag.loc[100.0, "recall"] == 0
+    assert flag.loc[250.0, "plants"] == 4  # DE1, DE2, Canada, the US; DE3 reports its outfall at the plant
+    by_flag = canal[canal["table"] == "flag at canal_near_m"].set_index("value")
+    assert by_flag.loc["True", "plants"] == 1 and by_flag.loc["False", "plants"] == 3
+    # where the wastewater goes: UWWTD's type against the model, for DE1, DE2 and DE3 (at the plant)
+    dest = pd.read_csv(tmp_path / "out" / "destination_check.csv")
+    assert dest.set_index(["reported", "modelled"])["plants"].to_dict() == {("river", "river"): 3}
 
 
 @pytest.mark.real_atomic_output
@@ -218,12 +248,14 @@ def test_uwwtd_calls_in_order_from_their_zips(tmp_path):
     # the first call (tabs, codes with spaces): A, B; C has no location (0, 0); D inactive (No)
     call("old.zip", {"uwwCode": [" A ", "B", "C", "D"], "dcpCode": ["a1", "b1", "c1", "d1"],
                      "dcpLatitude": ["50.0", "51.0", "0", "52"], "dcpLongitude": ["1.0", "2.0", "0", "3"],
-                     "dcpWaterBodyType": ["FW", "CW", "FW", "FW"], "dcpState": ["Yes", "Yes", "Yes", "No"]},
+                     "dcpWaterBodyType": ["FW", "CW", "FW", "FW"], "dcpState": ["Yes", "Yes", "Yes", "No"],
+                     "dcpIrrigation": [None] * 4},
          {"uwwCode": ["A"], "uwwLatitude": [50.0005], "uwwLongitude": [1.0]}, "UWWTPS.csv", sep="\t")  # fmt: skip
     # the second: B again (not taken), E new, F inactive (0), G state 2 (kept)
     call("new.zip", {"Country Code": ["X"] * 4, "dcpState": ["1", "1", "0", "2"], "uwwCode": ["B", "E", "F", "G"],
                      "dcpCode": ["b_new", "e1", "f1", "g1"], "dcpLatitude": [51.5, 53.0, 54.0, 55.0],
-                     "dcpLongitude": [2.5, 4.0, 5.0, 6.0], "dcpWaterBodyType": ["FW", "ES", "FW", "LF"]},
+                     "dcpLongitude": [2.5, 4.0, 5.0, 6.0], "dcpWaterBodyType": ["FW", "ES", "FW", "LF"],
+                     "dcpIrrigation": [None, None, None, "ir"]},
          {"uwwCode": ["E"], "uwwLatitude": [53.0], "uwwLongitude": [4.0]}, "UWWTPs.csv")  # fmt: skip
     with zipfile.ZipFile(folder / "broken.zip", "w") as zf:
         zf.writestr("Agglomerations.csv", "aggCode\nX\n")
@@ -233,6 +265,7 @@ def test_uwwtd_calls_in_order_from_their_zips(tmp_path):
     assert (
         out.loc[out["key"] == "A", "plant_lat"].item() == 50.0005 and out.loc[out["key"] == "E", "kind"].item() == "ES"
     )
+    assert out[dv.USE].tolist() == ["", "", "", "IR"]  # G on land, its effluent used for irrigation
     status = {line["input"]: line["status"] for line in lines}
     assert (
         status["old.zip"] == "used (1 inactive points left out)"

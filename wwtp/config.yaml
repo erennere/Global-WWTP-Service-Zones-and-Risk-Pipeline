@@ -977,9 +977,12 @@ release_export:
     'FIRST_HYRIV_ID', 'FIRST_RIVER_DIS', 'FIRST_LON', 'FIRST_LAT', 'FIRST_WKB',
     'LARGE_HYRIV_ID', 'LARGE_RIVER_DIS', 'LARGE_LON', 'LARGE_LAT', 'LARGE_WKB', 'LARGE_DIST_KM',
     'HW_HYRIV_ID', 'HW_RIVER_DIS',
+    # the outfall (wwtp/data_merge/outfall.py): reported first, where the wastewater goes, flow and dilution there,
+    # the reported effluent, the canal flag (Eren, 3 Dec 2026, after Hanh Nguyen's points)
+    'OUT_SOURCE', 'OUT_ID', 'OUT_LON', 'OUT_LAT', 'OUT_DIST_KM', 'OUT_N_REPORTED', 'DEST_CODE', 'DEST_SOURCE',
     'Q_MEAN', 'Q_LOW', 'Q_LOW_MONTH', 'Q_M01', 'Q_M02', 'Q_M03', 'Q_M04', 'Q_M05', 'Q_M06', 'Q_M07', 'Q_M08',
-    'Q_M09', 'Q_M10', 'Q_M11', 'Q_M12', 'Q_SOURCE', 'Q_GRID', 'UPA_KM2', 'Q_WG22', 'W_M3S', 'DF_MEAN', 'DF_LOW',
-    'DF_WG22', 'epsg',
+    'Q_M09', 'Q_M10', 'Q_M11', 'Q_M12', 'Q_SOURCE', 'Q_GRID', 'UPA_KM2', 'Q_WG22', 'W_M3S', 'W_REPORTED_M3S',
+    'W_REPORTED_SRC', 'DF_MEAN', 'DF_LOW', 'DF_WG22', 'CANAL_FLAG', 'CANAL_TYPE', 'CANAL_M', 'CANAL_PLANT_M', 'epsg',
     'uwwState', 'repCode', 'aggCode', 'uwwCode', 'uwwName', 'uwwCapacity', 'uwwPrimaryTreatment',
     'uwwSecondaryTreatment', 'uwwOtherTreatment', 'num_detection_circle', 'num_detection_rect', 'num_detections',
     'diameters', 'round_area', 'rect_area', 'total_area', 'basin_area', 'weights', 'buffer_length',
@@ -1128,7 +1131,7 @@ discharge_dilution:
   flow_source: 'watergap3'
   # Lakes of HydroLAKES of at least this area are outfalls (downloaded by discharge_truth)
   min_lake_km2: 1
-  # DIL_HYRIV_ID / OUT_HYRIV_ID: the HydroRIVERS reach nearest to a river or lake outfall within this (as
+  # DIL_HYRIV_ID: the HydroRIVERS reach nearest to a river or lake outfall within this (as
   # discharge_validation's snap_m)
   reach_snap_m: 1000
   block_deg: 1
@@ -1137,9 +1140,6 @@ discharge_dilution:
     hydrowaste: '{data_dir}/validation_data/outfalls/hydrowaste/HydroWASTE_v10.zip'
     hydrolakes_zip: '{data_dir}/validation_data/outfalls/hydrolakes/HydroLAKES_polys_v10_shp.zip'
     hydrolakes: '{data_dir}/hydrolakes_min_area.gpkg'
-    # dilution_release's summary: counts per flow source and grid; per country the shares of plants with a
-    # dilution factor below 5 and 10
-    release_report: '{data_dir}/release/dilution_release_report.csv'
 
 # River flow from WaterGAP 3 on the HydroSHEDS network (wwtp/data_merge/river_flow.py; Eren, 2 Dec 2026): every
 # 5 arc-minute cell's monthly discharge pinned on our river where it leaves the cell, the water gained between
@@ -1356,6 +1356,77 @@ discharge_validation:
     echo_npdes: '{data_dir}/validation_data/outfalls/usa_epa_echo/npdes_downloads.zip'
     hydrowaste: '{data_dir}/validation_data/outfalls/hydrowaste/HydroWASTE_v10.zip'
     output_dir: '{data_dir}/release/discharge_validation'
+
+# OpenStreetMap canals and drains of the whole planet (wwtp/data_merge/osm_canals.py; Snakemake rule osm_canals, a
+# cluster job): the canal flag of the outfall (section outfall). Hanh Nguyen (3 Dec 2026): plants often discharge
+# into canals and drains, which HydroRIVERS and WaterGAP do not carry as rivers. The planet comes from osm_planet's
+# planet_urls (md5-checked) and is filtered with its osmium; a canals file already there is kept.
+osm_canals:
+  # ways tagged waterway=canal (artificial, for navigation, irrigation or drainage) or waterway=drain (artificial,
+  # usually lined, draining land); ditches are left out (small, everywhere on farmland). Canal areas mapped as
+  # water=canal (ways and multipolygons) too.
+  waterway_values: ['canal', 'drain']
+  water_values: ['canal']
+  keep_planet: false
+  chunk_features: 500000           # features per write while the export is read
+  block_deg: 1                     # points per process: blocks of this many degrees (as discharge)
+  paths:
+    data_dir: null
+    canals_dir: '{data_dir}/osm_canals'
+    canals: '{data_dir}/osm_canals/canals.gpkg'
+    canals_info: '{data_dir}/osm_canals/canals_info.json'
+
+# The plant's outfall in the release (wwtp/data_merge/outfall.py; one-time stage outfall_release, and
+# release_export for every new release). Hanh Nguyen's points (3 Dec 2026; Eren: build them):
+# - reported outfalls first: the outfall a plant reports (discharge_validation's sources: UWWTD, US ICIS-NPDES,
+#   Canada WSER) where one is linked to it, else the first river downhill (discharge); HYRIV_ID / RIVER_DIS name
+#   the reach of that outfall, and the river flow and dilution (discharge_dilution) are read there;
+# - where the wastewater goes (DEST_CODE): reported (UWWTD water body type, on land its use) or modelled; codes
+#   for plants reported closed and for outfalls the model cannot resolve (no fitting river);
+# - a flag for outfalls on or next to a canal or drain (osm_canals);
+# - the effluent the plant reports (UWWTD, HydroWASTE), next to the modelled one, and their check.
+outfall:
+  # A plant with several reported outfalls (beyond discharge_validation's at_plant_m, within max_outfall_km): one
+  # into surface water before one on land (these UWWTD water body types), then the one nearest to the plant
+  land_kinds: ['LF', 'LC']
+  # DEST_CODE of a reported outfall by its UWWTD dcpWaterBodyType (FW freshwater, ES estuary, CW coastal water, LF /
+  # LC on land); on land by its dcpIrrigation (IR irrigation, IN infiltration; else land). An outfall without a
+  # type (US, Canada): river where a HydroRIVERS reach lies within discharge_validation's snap_m, else the sea
+  # where downhill reaches the sea, else river (a stream too small for HydroRIVERS)
+  reported_destinations: {FW: 'river', ES: 'estuary', CW: 'sea', LF: 'land', LC: 'land'}
+  land_uses: {IR: 'irrigation', IN: 'infiltration'}
+  # The river flow and dilution are read at outfalls of these codes (none at the sea, on land, in a sink, for a
+  # closed plant or an unresolved outfall)
+  flow_destinations: ['river', 'estuary']
+  # Plants reported closed (DEST_CODE closed: their wastewater goes elsewhere): UWWTD uwwState (0 inactive, 2
+  # temporarily inactive; the first call that has the plant), HydroWASTE STATUS
+  uwwtd_closed_states: ['0', '2']
+  hydrowaste_closed_status: ['Closed', 'Decommissioned', 'Non-Operational']
+  # A plant's HydroWASTE record (HW_WASTE_ID) counts only within this distance of our plant: 44 plants carry the ID
+  # of a HydroWASTE plant 100-7,000 km away (a wrong cross-reference)
+  hydrowaste_link_km: 5
+  # Reported effluent (W_REPORTED_M3S): UWWTD uwwWasteWaterTreated (m³ a year; the first call that has the plant
+  # and a value above 0), else HydroWASTE WASTE_DIS (m³ a day) where its QUAL_WASTE is this (reported)
+  hydrowaste_reported_quality: 1
+  # Canal flag (CANAL_FLAG): the nearest canal or drain (osm_canals) is sought within canal_search_m of the plant
+  # and of its outfall (CANAL_PLANT_M, CANAL_M). A reported outfall is on a canal within canal_on_m; for a modelled
+  # outfall a canal within canal_near_m of the plant and nearer to it than the river outfall is flagged (the water
+  # may reach the canal first). discharge_validation tries canal_check_m against the real outfalls on canals.
+  canal_search_m: 2000
+  canal_on_m: 100
+  canal_near_m: 250
+  canal_check_m: [50, 100, 250, 500, 1000]
+  # Effluent check (paths.effluent_check): modelled W_M3S over the reported, within this factor; by source,
+  # country (at least effluent_min_plants plants) and plant size (people, these breaks)
+  effluent_factor: 2
+  effluent_min_plants: 20
+  effluent_size_breaks: [2000, 10000, 100000]
+  paths:
+    data_dir: null
+    # outfall_release's report: counts per outfall source, destination, canal flag, flow source and grid; per
+    # country the shares of plants with a dilution factor below 5 and 10
+    report: '{data_dir}/release/outfall_release_report.csv'
+    effluent_check: '{data_dir}/release/effluent_check.csv'
 
 create_rasters:
   level: null
@@ -2385,7 +2456,8 @@ workflow:
   # wastewater_join; the text overlay: 'annotation_overlay' = download_bing_annotate)
   # download_pop, and the plant list v3 ('work_list' = national_plants + make_work_list;
   # 'plants_v3' = make_plants_v3), 'discharge_release' (the discharge columns added to the existing
-  # release file) and 'dilution_release' (the flow and dilution at the outfall added to it). A run takes their
+  # release file) and 'outfall_release' (the outfall, reported first, its destination, canal flag, flow and
+  # dilution added to it). A run takes their
   # outputs as they are and
   # never schedules them, unless they are listed here or named for one run:
   #   snakemake analysis --config run_once=annotations,download_pop   (targets before --config)
@@ -2412,7 +2484,8 @@ workflow:
     release_export: {threads: 16, mem_mb: 131072, runtime: 600}  # with the discharge and option 3's columns
     hydrosheds: {threads: 4, mem_mb: 16384, runtime: 1440}
     discharge_release: {threads: 16, mem_mb: 65536, runtime: 240}
-    dilution_release: {threads: 16, mem_mb: 131072, runtime: 480}
+    osm_canals: {threads: 8, mem_mb: 65536, runtime: 720}
+    outfall_release: {threads: 16, mem_mb: 131072, runtime: 480}
     discharge_validation: {threads: 16, mem_mb: 65536, runtime: 480}
     flow_comparison: {threads: 32, mem_mb: 131072, runtime: 720}
     create_rasters: {threads: 16, mem_mb: 196608, runtime: 2880}

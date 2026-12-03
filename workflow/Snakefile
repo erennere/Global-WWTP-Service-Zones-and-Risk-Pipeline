@@ -25,18 +25,23 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
     snakemake release_export    a population layer in the release format of HeiGIT_WWTP_LVL9_BFK0_8_LOG_MULT.gpkg
                                 (data/release/; which variant: section release_export, e.g. its size_measure),
                                 with where each plant's wastewater reaches a river or the sea (section discharge)
-                                and the river flow and dilution there (section discharge_dilution)
+                                and its outfall: reported first, destination, river flow and dilution there,
+                                reported effluent, canal flag (section outfall)
     snakemake hydrosheds discharge_release --config run_once=discharge_release
                                 those discharge columns added to the existing release file, in place (no
                                 rerun); the HydroSHEDS rasters are downloaded first (once)
-    snakemake dilution_release --config run_once=dilution_release
-                                the river flow at each plant's outfall (first river downhill; WaterGAP 3:
-                                mean, driest month, 12 months, NaN outside it; WaterGAP 2.2) and the
-                                dilution added to the existing release file, in place
+    snakemake osm_canals outfall_release --config run_once=outfall_release
+                                each plant's outfall (reported first, else the first river downhill), where the
+                                wastewater goes, the river flow there (WaterGAP 3: mean, driest month, 12 months,
+                                NaN outside it; WaterGAP 2.2), the dilution, the reported effluent and the canal
+                                flag added to the existing release file, in place (OSM canals downloaded first,
+                                once); data/release/outfall_release_report.csv, effluent_check.csv
     snakemake discharge_validation  the release's discharge locations against real outfalls (UWWTD discharge
                                 points, Canada WSER, US ICIS-NPDES; downloaded first on the login node, once),
                                 again whenever the release changes: data/release/discharge_validation/
-                                summary.csv, sources.csv (which truth files were used, which were not there)
+                                summary.csv, sources.csv (which truth files were used, which were not there),
+                                canal_check.csv (the canal flag against real outfalls on canals),
+                                destination_check.csv (reported against modelled destination)
     snakemake national_data     downloads the validation references and national plant registers (on
                                 the login node) and describes them, with every register plant's distance
                                 to ours (data/validation_data/national_data/register_plants.gpkg, results.zip)
@@ -72,7 +77,7 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
                                 (data/figures/calibration; paper/methods_calibration.tex)
 
 One-time stages (combine_locations, osm_planet, the four annotation rules, download_pop, national_plants,
-make_work_list, make_plants_v3, discharge_release, dilution_release) are left out
+make_work_list, make_plants_v3, discharge_release, outfall_release) are left out
 of every run: their outputs are taken as they are. Name them to include them in one run,
 e.g. `snakemake analysis --config run_once=download_pop` (or list them in workflow.run_once).
 Targets go before --config: it takes every word that follows it.
@@ -134,7 +139,8 @@ TARGETS = {
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
-    "dilution_release": "river flow and dilution at each plant's outfall added to the existing release file: `... dilution_release --config run_once=dilution_release`",
+    "outfall_release": "outfall (reported first), destination, flow, dilution, reported effluent, canal flag added to the existing release file: `... osm_canals outfall_release --config run_once=outfall_release`",
+    "osm_canals": "OpenStreetMap canals and drains of the planet (osmium; once), for the outfall's canal flag",
     "discharge_truth": "real outfalls (UWWTD, Canada, US) downloaded (login node), for discharge_validation",
     "hydrography90m": "3 arc-second tiles north of 60°N around the release's plants there (login node), for option 3",
     "riveratlas": "RiverATLAS downloaded (login node), for flow_comparison",
@@ -448,11 +454,28 @@ rule hydrography90m:
     shell: STAGE
 
 
+# OpenStreetMap canals and drains of the whole planet (section osm_canals), for the outfall's canal flag: the planet
+# downloaded and filtered once (a cluster job: compute nodes have internet); the file is kept.
+OC = wf.config("osm_canals")["paths"]
+CANALS = [OC["canals"], OC["canals_info"]]
+rule osm_canals:
+    """OpenStreetMap canals and drains (waterway=canal / drain, water=canal) of the planet, once (osmium)."""
+    output: CANALS
+    params: module="data_merge.osm_canals", cli=["prepare"]
+    log: wf.log("osm_canals")
+    threads: threads("osm_canals")
+    resources: **res("osm_canals")
+    shell: STAGE
+
+
 rule release_export:
     """The population layer of release_export's variant in the release format (two layers, columns in order), with
-    the discharge columns (section discharge) and the river flow and dilution at the outfall (discharge_dilution
-    release_columns; HydroWASTE's per-person rates from discharge_truth, WaterGAP 3). The Hydrography90m tiles are
-    not an input (they are chosen from the release's plants): the ones of an earlier release are read when there."""
+    the discharge columns (section discharge) and the outfall (section outfall: reported first from the real
+    outfalls of discharge_truth; destination, river flow and dilution with WaterGAP 3, reported effluent, canal flag
+    from osm_canals). The Hydrography90m tiles are not an input (they are chosen from the release's plants): the
+    ones of an earlier release are read when there. Nor are the canals: their first download would make the
+    existing release again (and everything after it) before outfall_release patches it; release_export stops when
+    they are not there (`snakemake osm_canals` first)."""
     input: wf.population_layer(RELEASE, str(RX["approach"])), wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP,
            WATERGAP3
     output: RX["paths"]["release_filepath"]
@@ -477,28 +500,32 @@ if "discharge_release" in ONCE:
         shell: STAGE
 
 
-if "dilution_release" in ONCE:
-    rule dilution_release:
-        """The river flow (WaterGAP 3 at 90 m, WaterGAP 2.2) and the dilution at each plant's outfall, the first river
-        downhill of the file's discharge columns, added to the existing release file, in place (`--config
-        run_once=dilution_release`; after discharge_release when those change). The release file is not an input
+if "outfall_release" in ONCE:
+    rule outfall_release:
+        """Each plant's outfall (reported first, else the first river downhill of the file's discharge columns),
+        where the wastewater goes, the river flow (WaterGAP 3 at 90 m, WaterGAP 2.2) and dilution there, the
+        reported effluent and the canal flag, added to the existing release file, in place (`--config
+        run_once=outfall_release`; after discharge_release when those change). The release file is not an input
         (as discharge_release)."""
-        input: wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP, WATERGAP3, wf.stamp("hydrography90m")
-        output: touch(wf.stamp("dilution_release"))
-        params: module="data_merge.discharge_dilution", cli=["release"]
-        log: wf.log("dilution_release")
-        threads: threads("dilution_release")
-        resources: **res("dilution_release")
+        input: wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP, WATERGAP3, wf.stamp("hydrography90m"), CANALS
+        output: touch(wf.stamp("outfall_release"))
+        params: module="data_merge.outfall", cli=["release"]
+        log: wf.log("outfall_release")
+        threads: threads("outfall_release")
+        resources: **res("outfall_release")
         shell: STAGE
 
 
+DV_OUT = [f"{DV['output_dir']}/{name}.csv"
+          for name in ("summary", "plants", "sources", "flows", "canal_check", "destination_check")]
 rule discharge_validation:
     """The release's discharge locations against real outfalls (UWWTD, Canada WSER, US ICIS-NPDES): our radii,
     HydroWASTE, the nearest reach, option 3; river flow (WaterGAP 3 at 90 m) at the real outfalls and at every
-    candidate. Runs again whenever the release file changes."""
+    candidate; the canal flag against real outfalls on canals; reported against modelled destination. Runs again
+    whenever the release file changes."""
     input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP, WATERGAP3,
-           wf.stamp("hydrography90m")
-    output: [f"{DV['output_dir']}/{name}.csv" for name in ("summary", "plants", "sources", "flows")]
+           wf.stamp("hydrography90m"), CANALS
+    output: DV_OUT
     params: module="data_merge.discharge_validation", cli=["run"]
     log: wf.log("discharge_validation")
     threads: threads("discharge_validation")

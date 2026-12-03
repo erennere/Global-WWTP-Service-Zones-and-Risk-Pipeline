@@ -525,8 +525,6 @@ class DischargeDilution(Section):
 
     @model_validator(mode="after")
     def _consistent(self):
-        if "release_report" not in self.paths:
-            raise ValueError("paths needs release_report")
         if len(self.cap_km) != len(self.size_breaks) + 1:
             raise ValueError("cap_km needs one cap more than size_breaks has breaks")
         if self.size_breaks != sorted(self.size_breaks):
@@ -650,6 +648,61 @@ class DischargeValidation(Section):
         missing = sorted({call.file for call in self.uwwtd_calls} - files)
         if missing:
             raise ValueError(f"uwwtd_calls: {missing} are not among the sources' files")
+        return self
+
+
+class OsmCanals(Section):
+    """OpenStreetMap canals and drains of the planet (wwtp/data_merge/osm_canals.py)."""
+
+    waterway_values: list[str] = Field(min_length=1)
+    water_values: list[str]
+    keep_planet: bool
+    chunk_features: PositiveInt
+    block_deg: PositiveFloat
+    paths: Paths
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        missing = {"canals_dir", "canals", "canals_info"} - set(self.paths)
+        if missing:
+            raise ValueError(f"paths needs {sorted(missing)}")
+        return self
+
+
+class Outfall(Section):
+    """The plant's outfall in the release: reported first, destination, canal flag, reported effluent
+    (wwtp/data_merge/outfall.py)."""
+
+    land_kinds: list[str]
+    reported_destinations: dict[str, str] = Field(min_length=1)
+    land_uses: dict[str, str]
+    flow_destinations: list[str] = Field(min_length=1)
+    uwwtd_closed_states: list[str]
+    hydrowaste_closed_status: list[str]
+    hydrowaste_link_km: PositiveFloat
+    hydrowaste_reported_quality: PositiveInt
+    canal_search_m: PositiveFloat
+    canal_on_m: PositiveFloat
+    canal_near_m: PositiveFloat
+    canal_check_m: list[PositiveFloat] = Field(min_length=1)
+    effluent_factor: Annotated[float, Field(gt=1)]
+    effluent_min_plants: PositiveInt
+    effluent_size_breaks: list[PositiveFloat] = Field(min_length=1)
+    paths: Paths
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        distances = [self.canal_on_m, self.canal_near_m, *self.canal_check_m]
+        if max(distances) > self.canal_search_m:
+            raise ValueError("canal_on_m, canal_near_m and canal_check_m must not exceed canal_search_m")
+        if self.effluent_size_breaks != sorted(self.effluent_size_breaks):
+            raise ValueError("effluent_size_breaks must be ascending")
+        unknown = sorted(set(self.land_kinds) - set(self.reported_destinations))
+        if unknown:
+            raise ValueError(f"land_kinds {unknown} are not among reported_destinations")
+        missing = {"report", "effluent_check"} - set(self.paths)
+        if missing:
+            raise ValueError(f"paths needs {sorted(missing)}")
         return self
 
 
@@ -1186,7 +1239,7 @@ OneTimeStage = Literal[
     "work_list",
     "plants_v3",
     "discharge_release",
-    "dilution_release",
+    "outfall_release",
 ]
 
 
@@ -1309,6 +1362,8 @@ SECTIONS: dict[str, type[Section]] = {
     "river_flow": RiverFlow,
     "flow_comparison": FlowComparison,
     "discharge_validation": DischargeValidation,
+    "osm_canals": OsmCanals,
+    "outfall": Outfall,
     "create_rasters": CreateRasters,
     "find_unserved_pop": FindUnservedPop,
     "find_diff_pop": FindDiffPop,

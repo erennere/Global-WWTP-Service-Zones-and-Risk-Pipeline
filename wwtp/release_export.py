@@ -24,9 +24,10 @@ As the first release (Desktop/log/column_trim.ipynb, Sep 2026), with these chang
 - Where each plant's wastewater reaches a river or the sea (Eren, 30 Nov 2026): the columns of
   ``wwtp.data_merge.discharge`` (section ``discharge``), computed from the plant points: HYRIV_ID and
   RIVER_DIS are now ours for every plant; HydroWASTE's own are HW_HYRIV_ID and HW_RIVER_DIS (``renames``).
-- The river flow and the dilution at the plant's outfall, the first river downhill (Eren, 3 Dec 2026): Q_MEAN to
-  DF_WG22 (``wwtp.data_merge.discharge_dilution.release_columns``, read at the discharge columns' FIRST_* point;
-  WaterGAP 3's values NaN outside its area).
+- The plant's outfall (Eren, 3 Dec 2026, after Hanh Nguyen's points): OUT_SOURCE to CANAL_PLANT_M
+  (``wwtp.data_merge.outfall.release_columns``): a reported outfall first, else the first river downhill of the
+  discharge columns; where the wastewater goes (DEST_CODE), the river flow and dilution there (WaterGAP 3's values
+  NaN outside its area), the reported effluent and a canal flag. HYRIV_ID and RIVER_DIS name the outfall's reach.
 - ``weights`` (``weights_from_size``): the Voronoi weight the run used, sqrt(plant size in people), normalised
   within the plant's basin (``HYBAS_ID``), as the format's documentation describes the column. The layer's
   own ``weights`` hold 1/n for weight_method size. The sizes are recomputed with the variant's settings, and
@@ -41,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import re
 
 import geopandas as gpd
@@ -51,10 +53,9 @@ from shapely import from_wkt, to_wkt
 
 from .data_merge.discharge import OUTPUT_COLUMNS as DISCHARGE_COLUMNS
 from .data_merge.discharge import assign as assign_discharge
-from .data_merge.discharge_dilution import OUTFALL_INPUTS
-from .data_merge.discharge_dilution import RELEASE_COLUMNS as OUTFALL_COLUMNS
-from .data_merge.discharge_dilution import dilution_config
-from .data_merge.discharge_dilution import release_columns as assign_outfalls
+from .data_merge.outfall import COLUMNS as OUTFALL_COLUMNS
+from .data_merge.outfall import DISCHARGE_INPUTS, LINK_COLUMNS, REACH_COLUMNS, outfall_config
+from .data_merge.outfall import release_columns as assign_outfalls
 from .pipelines import create_pop_output_paths
 from .service_areas.size import calculate_buffer, plant_size_people
 from .starter import add_standard_override_arguments, load_config, parse_config_overrides
@@ -111,6 +112,22 @@ def hw_ids(df, columns, pattern):
     return out
 
 
+def links(table, cfg):
+    """The plants' links to the reported data, as ``build`` writes them: uwwCode, SOURCE_DS, SOURCE_ID and
+    HW_WASTE_ID, from the layer's columns (``table``; text standing for a missing value already a missing value)."""
+    df = table.copy()
+    df["HW_WASTE_ID"] = hw_ids(df, cfg["hw_id_columns"], cfg["hw_id_pattern"]).to_numpy()
+    df["SOURCE_DS"], df["SOURCE_ID"] = sources(df, cfg["sources"])
+    return df[LINK_COLUMNS]
+
+
+def link_inputs(cfg):
+    """The layer's columns ``links`` reads."""
+    columns = ["uwwCode", *cfg["hw_id_columns"]]
+    columns += [c for rule in cfg["sources"] for c in [*rule["present"], *rule["id_columns"], *rule["where"]]]
+    return [c for c in dict.fromkeys(columns) if c != "HW_WASTE_ID"]  # HW_WASTE_ID: made by hw_ids
+
+
 def basin_weights(sizes, basins):
     """sqrt(size) normalised to sum 1 within each basin."""
     root = pd.Series(np.sqrt(np.asarray(sizes, dtype=float)), index=basins.index)
@@ -121,12 +138,12 @@ def build(gdf, cfg, sizes=None, discharge=None):
     """The two layers (service areas, points) of the release format from a population layer.
 
     ``sizes``: the plant sizes in people, one per row of ``gdf`` (needed with ``weights_from_size``).
-    ``discharge``: the discharge columns (``wwtp.data_merge.discharge.assign``) and the flow and dilution at the
-    outfall (``discharge_dilution.release_columns``), one row per row of ``gdf``.
+    ``discharge``: the discharge columns (``wwtp.data_merge.discharge.assign``) and the outfall's
+    (``wwtp.data_merge.outfall.release_columns``; its HYRIV_ID and RIVER_DIS), one row per row of ``gdf``.
     """
     columns, renames = list(cfg["columns"]), dict(cfg["renames"])
     source_of = {**{c: c for c in columns}, **{new: old for old, new in renames.items()}}
-    computed = {*DISCHARGE_COLUMNS, *OUTFALL_COLUMNS}
+    computed = {*DISCHARGE_COLUMNS, *OUTFALL_COLUMNS, *REACH_COLUMNS}
     derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"], *computed}
     needed = [source_of[c] for c in columns if c not in derived] + list(cfg["hw_id_columns"])
     needed += [c for rule in cfg["sources"] for c in [*rule["present"], *rule["id_columns"], *rule["where"]]]
@@ -194,19 +211,28 @@ def main():
     source = create_pop_output_paths(cfg)["voronoi"][str(cfg["approach"])]
     target = cfg["paths"]["release_filepath"]
     logger.info("%s -> %s", source, target)
-    # the discharge columns and the flow and dilution at their outfall first, with only the plant points and the
-    # effluent's inputs loaded: the worker processes start as copies
-    dil_cfg = dilution_config()
+    # the discharge columns and the outfall first, with only the plant points, the effluent's inputs and the links
+    # to the reported data loaded: the worker processes start as copies
+    out_cfg = outfall_config()
+    canals = out_cfg["canals"]["paths"]["canals"]
+    if not os.path.exists(canals):  # not a Snakemake input (see rule release_export): stop before any work
+        raise FileNotFoundError(f"{canals} is not there: `snakemake osm_canals` first (the outfall's canal flag)")
+    dil_cfg = out_cfg["dilution"]
     inputs = ["ISO_2", dil_cfg["size_column"], dil_cfg["category_column"], dil_cfg["footprint_area_column"]]
-    table = pyogrio.read_dataframe(source, columns=["WKT_WWTP", *inputs], read_geometry=False)
-    wkt = table["WKT_WWTP"].astype(object)
-    wkt = wkt.where(wkt.notna() & ~wkt.isin(cfg["missing_text"]), None)
-    plants = gpd.GeoSeries(from_wkt(wkt.to_numpy()), crs=pyogrio.read_info(source)["crs"])
+    table = pyogrio.read_dataframe(source, columns=list(dict.fromkeys(["WKT_WWTP", *inputs, *link_inputs(cfg)])),
+                                   read_geometry=False)  # fmt: skip
+    for column in table.columns:
+        if not pd.api.types.is_numeric_dtype(table[column]):
+            table[column] = table[column].mask(table[column].isin(cfg["missing_text"]))
+    plants = gpd.GeoSeries(from_wkt(table["WKT_WWTP"].where(table["WKT_WWTP"].notna(), None).to_numpy()),
+                           crs=pyogrio.read_info(source)["crs"])  # fmt: skip
     discharge = assign_discharge(plants, load_config(script_name="discharge"))
-    outfalls = assign_outfalls(gpd.GeoDataFrame(table[inputs], geometry=plants.to_numpy(), crs=plants.crs),
-                               discharge[OUTFALL_INPUTS], dil_cfg)  # fmt: skip
+    plant_table = pd.concat([table[inputs], links(table, cfg)], axis=1)
+    outfalls = assign_outfalls(gpd.GeoDataFrame(plant_table, geometry=plants.to_numpy(), crs=plants.crs),
+                               discharge[DISCHARGE_INPUTS], out_cfg)  # fmt: skip
+    discharge = discharge.drop(columns=REACH_COLUMNS)
     discharge = pd.concat([discharge, outfalls.set_axis(discharge.index)], axis=1)
-    del table, plants, outfalls
+    del table, plants, outfalls, plant_table
     gdf = gpd.read_file(source, engine="pyogrio")
     if len(gdf) != len(discharge):
         raise ValueError(f"{source} changed while it was read")
