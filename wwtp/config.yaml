@@ -965,14 +965,21 @@ release_export:
   # not computed. SOURCE_ID is new (v3); the rest as in the first release. The discharge columns (HYRIV_ID to
   # LARGE_DIST_KM) are computed for every plant (section discharge, wwtp/data_merge/discharge.py; Eren, 30 Nov
   # 2026), the two discharge points also as WKB (hex text); HydroWASTE's own HYRIV_ID and RIVER_DIS are
-  # HW_HYRIV_ID and HW_RIVER_DIS (renames)
+  # HW_HYRIV_ID and HW_RIVER_DIS (renames). OUT_LON to DF_WG22: option 3's outfall (Sukanya's dilution rule), the
+  # river flow there (WaterGAP 3 at 90 m, 2015-2024: mean, driest month, which month, the 12 months; NaN where
+  # the flow is not WaterGAP 3's, i.e. outside Europe so far), WaterGAP 2.2 on the same cell (HydroRIVERS), the
+  # effluent and the dilution factors (section discharge_dilution, release_columns; Eren, 3 Dec 2026)
   columns: [
     'WASTE_ID', 'WKT_WWTP', 'ISO_2', 'HYBAS_ID', 'HW_WASTE_ID', 'SOURCE', 'ORG_ID', 'WWTP_NAME', 'COUNTRY',
     'CNTRY_ISO', 'QUAL_LOC', 'STATUS', 'POP_SERVED', 'QUAL_POP', 'LEVEL',
     'HYRIV_ID', 'RIVER_DIS', 'DIS_TYPE', 'DIS_CHECK', 'DIS_PATH_KM',
     'FIRST_HYRIV_ID', 'FIRST_RIVER_DIS', 'FIRST_LON', 'FIRST_LAT', 'FIRST_WKB',
     'LARGE_HYRIV_ID', 'LARGE_RIVER_DIS', 'LARGE_LON', 'LARGE_LAT', 'LARGE_WKB', 'LARGE_DIST_KM',
-    'HW_HYRIV_ID', 'HW_RIVER_DIS', 'epsg',
+    'HW_HYRIV_ID', 'HW_RIVER_DIS',
+    'OUT_LON', 'OUT_LAT', 'OUT_WKB', 'OUT_HYRIV_ID', 'OUT_WATER', 'OUT_CODE', 'OUT_PATH_KM',
+    'Q_MEAN', 'Q_LOW', 'Q_LOW_MONTH', 'Q_M01', 'Q_M02', 'Q_M03', 'Q_M04', 'Q_M05', 'Q_M06', 'Q_M07', 'Q_M08',
+    'Q_M09', 'Q_M10', 'Q_M11', 'Q_M12', 'Q_SOURCE', 'Q_GRID', 'UPA_KM2', 'Q_WG22', 'W_M3S', 'DF_MEAN', 'DF_LOW',
+    'DF_WG22', 'epsg',
     'uwwState', 'repCode', 'aggCode', 'uwwCode', 'uwwName', 'uwwCapacity', 'uwwPrimaryTreatment',
     'uwwSecondaryTreatment', 'uwwOtherTreatment', 'num_detection_circle', 'num_detection_rect', 'num_detections',
     'diameters', 'round_area', 'rect_area', 'total_area', 'basin_area', 'weights', 'buffer_length',
@@ -1119,12 +1126,18 @@ discharge_dilution:
   flow_source: 'watergap3'
   # Lakes of HydroLAKES of at least this area are outfalls (downloaded by discharge_truth)
   min_lake_km2: 1
+  # DIL_HYRIV_ID / OUT_HYRIV_ID: the HydroRIVERS reach nearest to a river or lake outfall within this (as
+  # discharge_validation's snap_m)
+  reach_snap_m: 1000
   block_deg: 1
   paths:
     data_dir: null
     hydrowaste: '{data_dir}/validation_data/outfalls/hydrowaste/HydroWASTE_v10.zip'
     hydrolakes_zip: '{data_dir}/validation_data/outfalls/hydrolakes/HydroLAKES_polys_v10_shp.zip'
     hydrolakes: '{data_dir}/hydrolakes_min_area.gpkg'
+    # dilution_release's summary: counts per code, water, flow source and grid; per country the shares of
+    # plants with a dilution factor below 5 and 10
+    release_report: '{data_dir}/release/dilution_release_report.csv'
 
 # River flow from WaterGAP 3 on the HydroSHEDS network (wwtp/data_merge/river_flow.py; Eren, 2 Dec 2026): every
 # 5 arc-minute cell's monthly discharge pinned on our river where it leaves the cell, the water gained between
@@ -2369,8 +2382,8 @@ workflow:
   # 'annotations'; without the images: 'annotation_context' = osm_planet + annotation_grids +
   # wastewater_join; the text overlay: 'annotation_overlay' = download_bing_annotate)
   # download_pop, and the plant list v3 ('work_list' = national_plants + make_work_list;
-  # 'plants_v3' = make_plants_v3), and 'discharge_release' (the discharge columns added to the existing
-  # release file). A run takes their outputs as they are and
+  # 'plants_v3' = make_plants_v3), 'discharge_release' (the discharge columns added to the existing
+  # release file) and 'dilution_release' (option 3's columns added to it). A run takes their outputs as they are and
   # never schedules them, unless they are listed here or named for one run:
   #   snakemake analysis --config run_once=annotations,download_pop   (targets before --config)
   # Their outputs must then exist (all_annotated_v2.gpkg, the download_pop stamp).
@@ -2393,9 +2406,10 @@ workflow:
     combine_watersheds: {threads: 4, mem_mb: 32768, runtime: 1440}
     create_voronoi: {threads: 16, mem_mb: 196608, runtime: 2880}
     add_pop: {threads: 8, mem_mb: 196608, runtime: 2880}  # 16 years (2015-2030)
-    release_export: {threads: 16, mem_mb: 65536, runtime: 240}  # with the discharge columns
+    release_export: {threads: 16, mem_mb: 131072, runtime: 600}  # with the discharge and option 3's columns
     hydrosheds: {threads: 4, mem_mb: 16384, runtime: 1440}
     discharge_release: {threads: 16, mem_mb: 65536, runtime: 240}
+    dilution_release: {threads: 16, mem_mb: 131072, runtime: 480}
     discharge_validation: {threads: 16, mem_mb: 65536, runtime: 480}
     flow_comparison: {threads: 32, mem_mb: 131072, runtime: 720}
     create_rasters: {threads: 16, mem_mb: 196608, runtime: 2880}

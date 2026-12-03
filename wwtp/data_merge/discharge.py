@@ -662,7 +662,10 @@ def patch_release(cfg, release_cfg, dry_run):
         areas, points = areas.rename(columns=hw), points.rename(columns=hw)
     for c in OUTPUT_COLUMNS:
         areas[c], points[c] = found[c].set_axis(areas.index), found[c].set_axis(points.index)
-    columns = list(release_cfg["columns"])
+    from .discharge_dilution import RELEASE_COLUMNS as OUTFALL_COLUMNS  # here: that module imports this one
+
+    # option 3's columns (stage dilution_release) only once a file has them
+    columns = [c for c in release_cfg["columns"] if c not in OUTFALL_COLUMNS or c in areas.columns]
     areas = areas[[*columns, areas.geometry.name]]
     points = points[[*[c for c in columns if c != "WKT_WWTP"], "WKT_SERVICE_AREA", points.geometry.name]]
     with atomic_output(cfg["paths"]["report"]) as tmp:

@@ -25,9 +25,13 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
     snakemake release_export    a population layer in the release format of HeiGIT_WWTP_LVL9_BFK0_8_LOG_MULT.gpkg
                                 (data/release/; which variant: section release_export, e.g. its size_measure),
                                 with where each plant's wastewater reaches a river or the sea (section discharge)
+                                and option 3's outfall, flow and dilution (section discharge_dilution)
     snakemake hydrosheds discharge_release --config run_once=discharge_release
                                 those discharge columns added to the existing release file, in place (no
                                 rerun); the HydroSHEDS rasters are downloaded first (once)
+    snakemake dilution_release --config run_once=dilution_release
+                                option 3's outfall, WaterGAP 3 flow (mean, driest month, 12 months; NaN
+                                outside WaterGAP 3) and dilution added to the existing release file, in place
     snakemake discharge_validation  the release's discharge locations against real outfalls (UWWTD discharge
                                 points, Canada WSER, US ICIS-NPDES; downloaded first on the login node, once),
                                 again whenever the release changes: data/release/discharge_validation/
@@ -67,7 +71,7 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
                                 (data/figures/calibration; paper/methods_calibration.tex)
 
 One-time stages (combine_locations, osm_planet, the four annotation rules, download_pop, national_plants,
-make_work_list, make_plants_v3, discharge_release) are left out
+make_work_list, make_plants_v3, discharge_release, dilution_release) are left out
 of every run: their outputs are taken as they are. Name them to include them in one run,
 e.g. `snakemake analysis --config run_once=download_pop` (or list them in workflow.run_once).
 Targets go before --config: it takes every word that follows it.
@@ -129,6 +133,7 @@ TARGETS = {
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
+    "dilution_release": "option 3's outfall, WaterGAP 3 flow and dilution added to the existing release file: `... dilution_release --config run_once=dilution_release`",
     "discharge_truth": "real outfalls (UWWTD, Canada, US) downloaded (login node), for discharge_validation",
     "hydrography90m": "3 arc-second tiles north of 60°N around the release's plants there (login node), for option 3",
     "riveratlas": "RiverATLAS downloaded (login node), for flow_comparison",
@@ -403,29 +408,6 @@ rule hydrosheds:
 
 
 RX = wf.config("release_export", RELEASE)
-rule release_export:
-    """The population layer of release_export's variant in the release format (two layers, columns in order)."""
-    input: wf.population_layer(RELEASE, str(RX["approach"])), wf.stamp("hydrosheds"), DIS["rivers"]
-    output: RX["paths"]["release_filepath"]
-    params: module="release_export", cli=RELEASE.cli(), **wf.sizing_params(RELEASE)
-    log: wf.log("release_export", RELEASE)
-    threads: threads("release_export")
-    resources: **res("release_export")
-    shell: STAGE
-
-
-if "discharge_release" in ONCE:
-    rule discharge_release:
-        """The discharge columns added to the existing release file, in place (`--config run_once=discharge_release`).
-
-        The release file is not an input: Snakemake would otherwise make it again first."""
-        input: wf.stamp("hydrosheds"), DIS["rivers"]
-        output: touch(wf.stamp("discharge_release"))
-        params: module="data_merge.discharge", cli=["release"]
-        log: wf.log("discharge_release")
-        threads: threads("discharge_release")
-        resources: **res("discharge_release")
-        shell: STAGE
 
 
 DV = wf.config("discharge_validation")["paths"]
@@ -463,6 +445,49 @@ rule hydrography90m:
     params: module="data_merge.river_flow", cli=["download"]
     log: wf.log("hydrography90m")
     shell: STAGE
+
+
+rule release_export:
+    """The population layer of release_export's variant in the release format (two layers, columns in order), with
+    the discharge columns (section discharge) and option 3's outfall, flow and dilution (discharge_dilution
+    release_columns; HydroWASTE's per-person rates and HydroLAKES from discharge_truth, WaterGAP 3). The
+    Hydrography90m tiles are not an input (they are chosen from the release's plants): the ones of an earlier
+    release are read when there."""
+    input: wf.population_layer(RELEASE, str(RX["approach"])), wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP,
+           WATERGAP3
+    output: RX["paths"]["release_filepath"]
+    params: module="release_export", cli=RELEASE.cli(), **wf.sizing_params(RELEASE)
+    log: wf.log("release_export", RELEASE)
+    threads: threads("release_export")
+    resources: **res("release_export")
+    shell: STAGE
+
+
+if "discharge_release" in ONCE:
+    rule discharge_release:
+        """The discharge columns added to the existing release file, in place (`--config run_once=discharge_release`).
+
+        The release file is not an input: Snakemake would otherwise make it again first."""
+        input: wf.stamp("hydrosheds"), DIS["rivers"]
+        output: touch(wf.stamp("discharge_release"))
+        params: module="data_merge.discharge", cli=["release"]
+        log: wf.log("discharge_release")
+        threads: threads("discharge_release")
+        resources: **res("discharge_release")
+        shell: STAGE
+
+
+if "dilution_release" in ONCE:
+    rule dilution_release:
+        """Option 3's columns (outfall, WaterGAP 3 flow and dilution) added to the existing release file, in place
+        (`--config run_once=dilution_release`). The release file is not an input (as discharge_release)."""
+        input: wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP, WATERGAP3, wf.stamp("hydrography90m")
+        output: touch(wf.stamp("dilution_release"))
+        params: module="data_merge.discharge_dilution", cli=["release"]
+        log: wf.log("dilution_release")
+        threads: threads("dilution_release")
+        resources: **res("dilution_release")
+        shell: STAGE
 
 
 rule discharge_validation:

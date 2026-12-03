@@ -8,6 +8,7 @@ from shapely.geometry import Point
 
 from wwtp import release_export as rx
 from wwtp.data_merge import discharge as dis
+from wwtp.data_merge import discharge_dilution as dil
 from wwtp.starter import load_config
 
 pytestmark = pytest.mark.unit
@@ -18,7 +19,8 @@ FACILITY = "Identification de l'installation/ Facility Identification"
 def _layer(cfg):
     """A population layer with every column the export reads: one plant per source dataset."""
     renames = {new: old for old, new in cfg["renames"].items()}
-    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"], *dis.OUTPUT_COLUMNS}
+    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"], *dis.OUTPUT_COLUMNS,
+               *dil.RELEASE_COLUMNS}  # fmt: skip
     columns = [renames[c] if c in renames else c for c in cfg["columns"] if c not in derived]
     columns += list(cfg["hw_id_columns"])
     columns += [c for rule in cfg["sources"] for c in [*rule["present"], *rule["id_columns"], *rule["where"]]]
@@ -45,13 +47,22 @@ def _layer(cfg):
     return gpd.GeoDataFrame(data, geometry=[Point(x, 0).buffer(0.4) for x in range(len(rows))], crs=4326)
 
 
+def _outfalls(layer):
+    """Option 3's columns as ``discharge_dilution.release_columns`` returns them: Q_MEAN x for the plant at x."""
+    out = pd.DataFrame({c: [None] * len(layer) for c in dil.RELEASE_COLUMNS}, index=layer.index)
+    out["Q_MEAN"] = np.arange(len(layer), dtype=float)
+    out["OUT_CODE"], out["OUT_WATER"] = dil.FLOW, dil.RIVER
+    return out
+
+
 def _discharge(layer):
-    """Discharge columns as ``discharge.assign`` returns them: our reach 20_000 + x for the plant at x."""
+    """Discharge columns as ``discharge.assign`` returns them (our reach 20_000 + x for the plant at x) and
+    option 3's (_outfalls)."""
     n = len(layer)
     out = pd.DataFrame({c: [None] * n for c in dis.OUTPUT_COLUMNS}, index=layer.index)
     out["HYRIV_ID"] = out["LARGE_HYRIV_ID"] = out["FIRST_HYRIV_ID"] = [20_000 + x for x in range(n)]
     out["DIS_TYPE"], out["DIS_CHECK"] = dis.RIVER, dis.PASSED
-    return dis.typed(out)
+    return pd.concat([dis.typed(out), _outfalls(layer)], axis=1)
 
 
 def _by_point(areas):
@@ -138,9 +149,14 @@ def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeyp
 
     def fake_assign(points, dcfg):
         seen["points"] = points
-        return _discharge(layer).reset_index(drop=True)
+        return _discharge(layer)[dis.OUTPUT_COLUMNS].reset_index(drop=True)
+
+    def fake_outfalls(plants, dil_cfg):
+        seen["outfall_plants"] = plants
+        return _outfalls(layer).reset_index(drop=True)
 
     monkeypatch.setattr(rx, "assign_discharge", fake_assign)
+    monkeypatch.setattr(rx, "assign_outfalls", fake_outfalls)
     monkeypatch.setattr(rx, "create_pop_output_paths", lambda c: {"voronoi": {str(c["approach"]): str(source)}})
     monkeypatch.setattr(rx, "plant_sizes", lambda gdf, vcfg: np.ones(len(gdf)))
     monkeypatch.setattr(rx, "parse_args", lambda: None)
@@ -156,5 +172,9 @@ def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeyp
     monkeypatch.setattr(rx, "load_config", load)
     rx.main()
     assert seen["points"].x.tolist() == list(range(len(layer)))  # the plants (WKT_WWTP), not the service areas
+    assert seen["outfall_plants"].geometry.x.tolist() == list(range(len(layer)))
+    assert {"ISO_2", "2024_zonal_sum", "category_number", "total_area"} <= set(seen["outfall_plants"].columns)
     points = gpd.read_file(target, layer=cfg["layers"]["points"])
     assert sorted(points["HYRIV_ID"].tolist()) == [20_000 + x for x in range(len(layer))]
+    by = points.set_index("HYRIV_ID")
+    assert [by.loc[20_000 + x, "Q_MEAN"] for x in range(len(layer))] == list(range(len(layer)))

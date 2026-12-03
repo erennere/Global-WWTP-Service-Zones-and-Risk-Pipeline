@@ -43,7 +43,17 @@ from the footprint for heavy_adjacent / riverbank), DIL_Q / DIL_Q_LOW (m³/s at 
 month; none at a lake or the sea), DIL_UPA (km²), DIL_W (effluent, m³/s), DIL_QMIN, DIL_DF / DIL_DF_LOW = (Q +
 W) / W at a river (none at a lake or the sea), DIL_FLOW (where the flow comes from: watergap3, watergap3_open
 when water of unknown gain reaches the cell before a pin, hydrorivers), DIL_GRID (3s, hydrography90m, merit
-or 15s).
+or 15s), DIL_HYRIV_ID (the HydroRIVERS reach nearest to a river or lake outfall within ``reach_snap_m``),
+DIL_Q_M01-12 (the 12 monthly means at the outfall, WaterGAP 3 only), DIL_Q_WG22 (HydroRIVERS on the outfall's
+cell: WaterGAP 2.2).
+
+Release (``python -m wwtp.data_merge.discharge_dilution release [--dry-run]``, one-time stage dilution_release;
+release_export for every new release): RELEASE_COLUMNS (``release_columns``) added to both layers of the release
+file, in release_export's column order: OUT_LON / OUT_LAT / OUT_WKB (hex WKB point) / OUT_HYRIV_ID / OUT_WATER /
+OUT_CODE / OUT_PATH_KM the outfall; Q_MEAN, Q_LOW, Q_LOW_MONTH (1-12), Q_M01-12 (m³/s, WaterGAP 3 2015-2024,
+NaN where the flow at the outfall is not WaterGAP 3's: outside its area, Europe so far), Q_SOURCE, Q_GRID,
+UPA_KM2, Q_WG22 (WaterGAP 2.2 via HydroRIVERS, everywhere), W_M3S (effluent), DF_MEAN / DF_LOW (WaterGAP 3) and
+DF_WG22 = (Q_WG22 + W) / W; flows and dilution none at a lake or the sea.
 
 Not done: the flag for industrial plants that may discharge to a sewer (needs GHS-SMOD; it moves no outfall).
 """
@@ -58,9 +68,11 @@ import zipfile
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyogrio
+import shapely
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from scipy import ndimage
@@ -71,10 +83,18 @@ from . import river_flow as rf
 
 logger = logging.getLogger(__name__)
 
-OUTPUT_COLUMNS = ["DIL_CODE", "DIL_WATER", "DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_Q", "DIL_Q_LOW", "DIL_UPA",
-                  "DIL_W", "DIL_QMIN", "DIL_DF", "DIL_DF_LOW", "DIL_FLOW", "DIL_GRID"]  # fmt: skip
-NUMERIC = ["DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_Q", "DIL_Q_LOW", "DIL_UPA", "DIL_W", "DIL_QMIN", "DIL_DF",
-           "DIL_DF_LOW"]  # fmt: skip
+MONTH_COLUMNS = [f"DIL_Q_M{m:02d}" for m in range(1, 13)]
+OUTPUT_COLUMNS = ["DIL_CODE", "DIL_WATER", "DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_HYRIV_ID", "DIL_Q", "DIL_Q_LOW",
+                  *MONTH_COLUMNS, "DIL_Q_WG22", "DIL_UPA", "DIL_W", "DIL_QMIN", "DIL_DF", "DIL_DF_LOW", "DIL_FLOW",
+                  "DIL_GRID"]  # fmt: skip
+NUMERIC = ["DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_HYRIV_ID", "DIL_Q", "DIL_Q_LOW", *MONTH_COLUMNS, "DIL_Q_WG22",
+           "DIL_UPA", "DIL_W", "DIL_QMIN", "DIL_DF", "DIL_DF_LOW"]  # fmt: skip
+# The columns option 3 adds to the release (Eren, 3 Dec 2026; release_columns): the outfall, the flow there
+# (WaterGAP 3: NaN where the flow is not WaterGAP 3's, i.e. outside its area), the effluent, the dilution
+RELEASE_MONTHS = [f"Q_M{m:02d}" for m in range(1, 13)]
+RELEASE_COLUMNS = ["OUT_LON", "OUT_LAT", "OUT_WKB", "OUT_HYRIV_ID", "OUT_WATER", "OUT_CODE", "OUT_PATH_KM",
+                   "Q_MEAN", "Q_LOW", "Q_LOW_MONTH", *RELEASE_MONTHS, "Q_SOURCE", "Q_GRID", "UPA_KM2", "Q_WG22",
+                   "W_M3S", "DF_MEAN", "DF_LOW", "DF_WG22"]  # fmt: skip
 # DIL_CODE: how the outfall was found
 HEAVY, BANK, FLOW, LAKE_COAST, SINK, CAP, NO_DATA, ERROR = (
     "heavy_adjacent", "riverbank", "flow_path", "lake_or_coast", "sink", "cap_reached", "no_data", "error"
@@ -431,7 +451,7 @@ def grid_3s(fr, cfg):
             "flag": flag, "water": water, "channel": upa >= float(cfg["min_upstream_km2"]),
             "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_3S, "pins": [engine["pins"]] if engine else [],
             "engine": engine, "fallback": fallback, "open_sources": near_missing, "snap_upa": upa,
-            "hydrorivers": fallback * upa}  # fmt: skip
+            "hydrorivers": fallback * upa, "months": engine["months"] if engine else None}  # fmt: skip
 
 
 def grid_15s(fr, cfg):
@@ -453,15 +473,16 @@ def grid_15s(fr, cfg):
     water15[lake_mask(fr["lakes"], shape, west, north, dis.RES_15S)] = W_LAKE
     upa15 = np.where(on, table["end"][rows][pick] if len(rows) else 0.0, 0.0)
     reach_q = np.where(on, table["dis"][rows][pick] if len(rows) else 0.0, 0.0)
+    months = None
     if cfg["flow_source"] == WATERGAP3:
         q, low, flag, engine = flows(fr["dir15"], upa15, west, north, dis.RES_15S, fr["q15"], None, cfg)
-        pins = [engine["pins"]]
+        pins, months = [engine["pins"]], engine["months"]
     else:
         q, low, flag, pins = reach_q, np.full(shape, np.nan), np.full(shape, rf.HYDRORIVERS, "uint8"), []
     return {"name": "15s", "res": dis.RES_15S, "dirs": fr["dir15"], "msk": fr["msk15"], "upa": None, "q": q,
             "low": low, "flag": flag, "water": water15, "channel": on,
             "lat": north - (np.arange(shape[0]) + 0.5) * dis.RES_15S, "pins": pins, "snap_upa": upa15,
-            "hydrorivers": reach_q}  # fmt: skip
+            "hydrorivers": reach_q, "months": months}  # fmt: skip
 
 
 def block_window(lon, lat, inputs, cfg):
@@ -471,7 +492,8 @@ def block_window(lon, lat, inputs, cfg):
     found = {"code": np.full(n, NO_DATA, dtype=object), "water": np.full(n, NONE, dtype=object),
              "lon": np.full(n, np.nan), "lat": np.full(n, np.nan), "km": np.full(n, np.nan),
              "q": np.full(n, np.nan), "low": np.full(n, np.nan), "flow": np.full(n, None, dtype=object),
-             "upa": np.full(n, np.nan), "grid": np.full(n, None, dtype=object)}  # fmt: skip
+             "upa": np.full(n, np.nan), "grid": np.full(n, None, dtype=object), "wg22": np.full(n, np.nan),
+             "months": np.full((n, rf.MONTHS), np.nan)}  # fmt: skip
     pins = []
 
     def store(idx, out, grid):
@@ -485,6 +507,9 @@ def block_window(lon, lat, inputs, cfg):
         found["flow"][at] = [rf.FLAGS[int(k)] for k in grid["flag"][rr, cc]]
         found["upa"][at] = grid["upa"][rr, cc] if grid["upa"] is not None else np.nan
         found["grid"][at] = grid["name"]
+        found["wg22"][at] = grid["hydrorivers"][rr, cc]
+        if grid["months"] is not None:
+            found["months"][at] = grid["months"][rr, cc]
 
     todo = np.arange(n)
     grid = grid_3s(fr, cfg)
@@ -503,16 +528,35 @@ def block_window(lon, lat, inputs, cfg):
     w, qmin = inputs["w"], inputs["qmin"]
     river = found["water"] == RIVER
     at_water = np.isin(found["water"], [LAKE, SEA])
+    reach = reaches_near(found["lon"], found["lat"], river | (found["water"] == LAKE), fr["rivers"],
+                         float(cfg["reach_snap_m"]))  # fmt: skip
+    months = np.where(at_water[:, None], np.nan, found["months"])
     with np.errstate(divide="ignore", invalid="ignore"):
         df = np.where(river & (w > 0), (np.nan_to_num(found["q"]) + w) / w, np.nan)
         df_low = np.where(river & (w > 0) & np.isfinite(found["low"]), (found["low"] + w) / w, np.nan)
     rows = pd.DataFrame({"DIL_CODE": found["code"], "DIL_WATER": found["water"], "DIL_LON": found["lon"],
-                         "DIL_LAT": found["lat"], "DIL_PATH_KM": np.round(found["km"], 3),
+                         "DIL_LAT": found["lat"], "DIL_PATH_KM": np.round(found["km"], 3), "DIL_HYRIV_ID": reach,
                          "DIL_Q": np.where(at_water, np.nan, found["q"]),
-                         "DIL_Q_LOW": np.where(at_water, np.nan, found["low"]), "DIL_UPA": found["upa"],
+                         "DIL_Q_LOW": np.where(at_water, np.nan, found["low"]),
+                         **{c: months[:, m] for m, c in enumerate(MONTH_COLUMNS)},
+                         "DIL_Q_WG22": np.where(at_water, np.nan, found["wg22"]), "DIL_UPA": found["upa"],
                          "DIL_W": w, "DIL_QMIN": qmin, "DIL_DF": df, "DIL_DF_LOW": df_low,
                          "DIL_FLOW": np.where(at_water, None, found["flow"]), "DIL_GRID": found["grid"]})  # fmt: skip
     return rows, pins
+
+
+def reaches_near(lon, lat, take, rivers, max_m):
+    """HYRIV_ID of the HydroRIVERS reach nearest to each point of ``take`` within ``max_m`` (NaN: none)."""
+    out = np.full(len(lon), np.nan)
+    idx = np.flatnonzero(take & np.isfinite(lon) & np.isfinite(lat))
+    if not idx.size or not len(rivers):
+        return out
+    aeqd = f"+proj=aeqd +lat_0={float(np.mean(lat[idx]))} +lon_0={float(np.mean(lon[idx]))} +datum=WGS84 +units=m"
+    lines = rivers.geometry.to_crs(aeqd).to_numpy()
+    pts = gpd.GeoSeries(gpd.points_from_xy(lon[idx], lat[idx]), crs=4326).to_crs(aeqd).to_numpy()
+    i_pt, i_line = shapely.STRtree(lines).query_nearest(pts, max_distance=max_m, all_matches=False)
+    out[idx[i_pt]] = rivers["HYRIV_ID"].to_numpy(dtype=float)[i_line]
+    return out
 
 
 def snap(grid, r, c, lat, area, cfg):
@@ -669,3 +713,121 @@ def flows_block_safe(lon, lat, area, cfg):
     except Exception:
         logger.exception("flows: block around %.3f, %.3f failed", float(np.mean(lon)), float(np.mean(lat)))
         return pd.DataFrame({c: [None] * len(lon) for c in FLOW_COLUMNS})
+
+
+# --------------------------------------------------------------------------- #
+# Release                                                                     #
+# --------------------------------------------------------------------------- #
+def release_columns(plants, cfg):
+    """RELEASE_COLUMNS for every plant (as ``assign_dilution``), index as ``plants``. The values of WaterGAP 3
+    (Q_MEAN, Q_LOW, Q_LOW_MONTH, Q_M01-12, DF_MEAN, DF_LOW) are NaN where the outfall's flow is not WaterGAP 3's
+    (outside its area: Europe so far; Eren, 3 Dec 2026); the outfall, Q_WG22 and DF_WG22 are there for every
+    plant with an outfall."""
+    found = assign_dilution(plants, cfg)
+    wg3 = found["DIL_FLOW"].isin([rf.FLAGS[rf.WG3], rf.FLAGS[rf.OPEN]]).to_numpy()
+    out = pd.DataFrame(index=plants.index)
+    lon, lat = found["DIL_LON"].to_numpy(float), found["DIL_LAT"].to_numpy(float)
+    out["OUT_LON"], out["OUT_LAT"] = lon, lat
+    has = np.isfinite(lon) & np.isfinite(lat)
+    wkb = np.full(len(out), None, dtype=object)
+    wkb[has] = shapely.to_wkb(shapely.points(lon[has], lat[has]), hex=True)
+    out["OUT_WKB"] = wkb
+    out["OUT_HYRIV_ID"] = pd.array(found["DIL_HYRIV_ID"].round(), dtype="Int64")
+    out["OUT_WATER"], out["OUT_CODE"] = found["DIL_WATER"].astype(str), found["DIL_CODE"].astype(str)
+    out["OUT_PATH_KM"] = found["DIL_PATH_KM"].to_numpy(float)
+    months = np.where(wg3[:, None], found[MONTH_COLUMNS].to_numpy(float), np.nan)
+    out["Q_MEAN"] = np.where(wg3, found["DIL_Q"].to_numpy(float), np.nan)
+    out["Q_LOW"] = np.where(wg3, found["DIL_Q_LOW"].to_numpy(float), np.nan)
+    known = np.isfinite(months).all(axis=1)
+    driest = pd.Series(np.argmin(np.where(np.isfinite(months), months, np.inf), axis=1) + 1, index=out.index)
+    out["Q_LOW_MONTH"] = driest.astype("Int64").where(known, pd.NA)
+    for m, column in enumerate(RELEASE_MONTHS):
+        out[column] = months[:, m]
+    out["Q_SOURCE"] = found["DIL_FLOW"].astype(object).where(found["DIL_FLOW"].notna(), None)
+    out["Q_GRID"] = found["DIL_GRID"].astype(object).where(found["DIL_GRID"].notna(), None)
+    out["UPA_KM2"] = found["DIL_UPA"].to_numpy(float)
+    out["Q_WG22"] = found["DIL_Q_WG22"].to_numpy(float)
+    w = found["DIL_W"].to_numpy(float)
+    out["W_M3S"] = w
+    out["DF_MEAN"] = np.where(wg3, found["DIL_DF"].to_numpy(float), np.nan)
+    out["DF_LOW"] = np.where(wg3, found["DIL_DF_LOW"].to_numpy(float), np.nan)
+    river = (found["DIL_WATER"] == RIVER).to_numpy() & (w > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out["DF_WG22"] = np.where(river & np.isfinite(out["Q_WG22"]), (out["Q_WG22"] + w) / w, np.nan)
+    return out[RELEASE_COLUMNS]
+
+
+def release_summary(out, iso2):
+    """Counts per OUT_CODE / OUT_WATER / Q_SOURCE / Q_GRID, and per country the plants with WaterGAP 3 and the
+    shares with a dilution factor below 5 and 10 (mean and lowest month)."""
+    parts = [out[c].fillna("none").value_counts().rename("plants").rename_axis("value").reset_index().assign(column=c)
+             for c in ("OUT_CODE", "OUT_WATER", "Q_SOURCE", "Q_GRID")]  # fmt: skip
+    df = out[["DF_MEAN", "DF_LOW", "DF_WG22"]].assign(country=iso2.fillna("none").to_numpy())
+    for limit in (5, 10):
+        share = df.groupby("country")[["DF_MEAN", "DF_LOW", "DF_WG22"]].agg(lambda v, k=limit: (v.dropna() < k).mean())
+        share.columns = [f"{c}_below_{limit}" for c in share.columns]
+        parts.append(share.reset_index().assign(column=f"share below {limit}"))
+    return pd.concat(parts, ignore_index=True)
+
+
+def patch_release(cfg, release_cfg, dry_run):
+    """RELEASE_COLUMNS added to both layers of the existing release file, in release_export's column order (in
+    place; a second run gives the same file). The plants: the release's points with their option 3 inputs."""
+    path, layers = release_cfg["paths"]["release_filepath"], release_cfg["layers"]
+    needed = ["WASTE_ID", "ISO_2", cfg["size_column"], cfg["category_column"], cfg["footprint_area_column"]]
+    plants = gpd.read_file(path, layer=layers["points"], columns=needed, engine="pyogrio")
+    found = release_columns(plants, cfg)
+    summary = release_summary(found, plants["ISO_2"])
+    with pd.option_context("display.width", 200, "display.max_rows", 600, "display.float_format", "{:.3f}".format):
+        print(summary.to_string(index=False))
+    if dry_run:
+        return found
+    order = plants["WASTE_ID"].reset_index(drop=True)
+    del plants
+    areas = gpd.read_file(path, layer=layers["areas"], engine="pyogrio")
+    points = gpd.read_file(path, layer=layers["points"], engine="pyogrio")
+    for layer in (areas, points):
+        if not layer["WASTE_ID"].reset_index(drop=True).equals(order):
+            raise ValueError(f"{path}: the two layers do not hold the same plants in the same order")
+    for c in RELEASE_COLUMNS:
+        areas[c], points[c] = found[c].set_axis(areas.index), found[c].set_axis(points.index)
+    columns = list(release_cfg["columns"])
+    areas = areas[[*columns, areas.geometry.name]]
+    points = points[[*[c for c in columns if c != "WKT_WWTP"], "WKT_SERVICE_AREA", points.geometry.name]]
+    report = cfg["paths"]["release_report"]
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    with atomic_output(report) as tmp:
+        summary.to_csv(tmp, index=False)
+    with atomic_output(path) as tmp:
+        areas.to_file(tmp, driver="GPKG", layer=layers["areas"], engine="pyogrio")
+        points.to_file(tmp, driver="GPKG", layer=layers["points"], engine="pyogrio", mode="a")
+    print(f"written: {path}, {report}")
+    return found
+
+
+def dilution_config():
+    """Section discharge_dilution with the sections discharge and river_flow, as assign_dilution takes it."""
+    from ..starter import load_config
+
+    return load_config(script_name="discharge_dilution") | {
+        "discharge": load_config(script_name="discharge"), "river_flow": load_config(script_name="river_flow")
+    }  # fmt: skip
+
+
+def main():
+    import argparse
+
+    from ..starter import load_config
+
+    parser = argparse.ArgumentParser(description="Option 3: its columns added to the existing release file")
+    parser.add_argument("command", choices=["release"])
+    parser.add_argument("--dry-run", action="store_true", help="the summary only, write nothing")
+    args = parser.parse_args()
+    patch_release(dilution_config(), load_config(script_name="release_export"), args.dry_run)
+
+
+if __name__ == "__main__":
+    from ..utils import configure_logging
+
+    configure_logging()
+    main()

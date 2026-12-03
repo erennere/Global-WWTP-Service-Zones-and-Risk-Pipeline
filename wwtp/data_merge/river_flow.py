@@ -521,8 +521,9 @@ def fill_gains(gain, local_r5, local_c5):
 
 def flow_window(dirs, upa, west, north, res, wg, fallback, open_sources, cfg, pin_q=None):
     """Monthly flows on a window of the network: dict ``mean``, ``low`` (m³/s; low NaN outside WaterGAP 3),
-    ``flag`` (FLAGS) per cell, ``pins`` (counts: in the window, kept, dropped for a loss, dropped for a high
-    gain, open) and the kept pins (``pin_cells`` flat cells, ``pin_mean``, ``pin_low``).
+    ``months`` (rows x columns x 12, m³/s; None without WaterGAP 3 in the window), ``flag`` (FLAGS) per cell,
+    ``pins`` (counts: in the window, kept, dropped for a loss, dropped for a high gain, open) and the kept pins
+    (``pin_cells`` flat cells, ``pin_mean``, ``pin_low``).
 
     dirs: flow directions (ESRI D8, 0 leaves the land, 255 no data); upa: upstream area (km²; 0 where not known)
     for choosing the pins; west, north: the window's corner; res: cell size (degrees); wg: load_watergap's cells
@@ -541,7 +542,8 @@ def flow_window(dirs, upa, west, north, res, wg, fallback, open_sources, cfg, pi
     if not (inside & valid).any():  # no WaterGAP 3 here: the fallback's flow
         shape = (height, width)
         return {"mean": np.where(valid, other, np.nan).reshape(shape).astype("float32"),
-                "low": np.full(shape, np.nan, "float32"), "flag": np.full(shape, HYDRORIVERS, "uint8"),
+                "low": np.full(shape, np.nan, "float32"), "months": None,
+                "flag": np.full(shape, HYDRORIVERS, "uint8"),
                 "pins": stats, "pin_cells": np.zeros(0, np.int64), "pin_mean": np.zeros(0),
                 "pin_low": np.zeros(0)}  # fmt: skip
     ds = downstream(dirs)
@@ -612,7 +614,8 @@ def flow_window(dirs, upa, west, north, res, wg, fallback, open_sources, cfg, pi
     low = np.where(valid & inside, months.min(axis=1), np.nan)
     shape = (height, width)
     return {"mean": mean.reshape(shape).astype("float32"), "low": low.reshape(shape).astype("float32"),
-            "flag": flag.reshape(shape), "pins": stats, "pin_cells": pins.astype(np.int64),
+            "months": months.reshape(height, width, MONTHS), "flag": flag.reshape(shape), "pins": stats,
+            "pin_cells": pins.astype(np.int64),
             "pin_mean": pin_q.mean(axis=1), "pin_low": pin_q.min(axis=1)}  # fmt: skip
 
 

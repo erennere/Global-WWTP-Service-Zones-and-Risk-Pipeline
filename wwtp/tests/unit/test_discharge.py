@@ -232,7 +232,11 @@ def test_the_release_file_gets_the_columns_in_place_once(tmp_path):
     rx = load_config("release_export")
     path = tmp_path / "release.gpkg"
     rx["paths"] = {**rx["paths"], "release_filepath": str(path)}
+    from wwtp.data_merge.discharge_dilution import RELEASE_COLUMNS as OUTFALL_COLUMNS
+
+    # the first release's columns: neither ours nor option 3's (dilution_release adds those later)
     old = [c for c in rx["columns"] if c not in dis.OUTPUT_COLUMNS and c not in ("HW_HYRIV_ID", "HW_RIVER_DIS")]
+    old = [c for c in old if c not in OUTFALL_COLUMNS]
     old = old[: old.index("epsg")] + ["HYRIV_ID", "RIVER_DIS"] + old[old.index("epsg") :]  # the first release's
     plants = [Point(lon3(2), lat3(10)), Point(lon3(44), lat3(40))]
     data = {c: [None, None] for c in old}
@@ -250,8 +254,9 @@ def test_the_release_file_gets_the_columns_in_place_once(tmp_path):
         dis.patch_release(cfg, rx, dry_run=False)
         a = gpd.read_file(path, layer=rx["layers"]["areas"])
         p = gpd.read_file(path, layer=rx["layers"]["points"])
-        assert list(a.columns) == [*rx["columns"], "geometry"]
-        assert list(p.columns) == [c for c in rx["columns"] if c != "WKT_WWTP"] + ["WKT_SERVICE_AREA", "geometry"]
+        expected = [c for c in rx["columns"] if c not in OUTFALL_COLUMNS]
+        assert list(a.columns) == [*expected, "geometry"]
+        assert list(p.columns) == [c for c in expected if c != "WKT_WWTP"] + ["WKT_SERVICE_AREA", "geometry"]
         assert p["HW_HYRIV_ID"].tolist() == ["5.0", "<NA>"] and p["HW_RIVER_DIS"].tolist() == [1.5, 2.5]  # as they were
         assert p["FIRST_HYRIV_ID"].tolist() == [5, 2] and a["HYRIV_ID"].tolist() == p["HYRIV_ID"].tolist()
         assert gpd.GeoSeries.from_wkb(p["FIRST_WKB"]).x.tolist() == pytest.approx(p["FIRST_LON"].tolist())

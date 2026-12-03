@@ -216,9 +216,10 @@ def test_annotation_context_then_overlay(work):
 
 
 def test_the_validation_reruns_alone_for_the_watergap3_flows(work):
-    """The cluster's state: the validation ran before (its inputs and three outputs exist); then the WaterGAP 3
-    file is copied in by hand and the code asks for flows.csv and the tiles north of 60°N. Under
-    --rerun-triggers mtime the download and the validation run, nothing else."""
+    """The cluster's state: the release was exported after the WaterGAP 3 file and the real outfalls were there
+    (release_export reads both since option 3's columns), the validation ran before; the code asks for
+    flows.csv and the Hydrography90m tiles. Under --rerun-triggers mtime the download and the validation run,
+    not the export."""
     import hashlib
     import json
     import time
@@ -227,17 +228,57 @@ def test_the_validation_reruns_alone_for_the_watergap3_flows(work):
     sources = wf.config("discharge_validation")["sources"]
     truth = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:8])
     out = wf.config("discharge_validation")["paths"]["output_dir"]
-    before = [rx["paths"]["release_filepath"], wf.stamp("hydrosheds"), truth] + [
-        f"{out}/{name}.csv" for name in ("summary", "plants", "sources")
-    ]
-    for path in before:
+    for path in [wf.stamp("hydrosheds"), truth]:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, "a").close()
+    os.utime(wf.config("river_flow")["paths"]["watergap3"])
     time.sleep(1.1)
-    os.utime(wf.config("river_flow")["paths"]["watergap3"])  # copied in after the last run
+    for path in [rx["paths"]["release_filepath"]] + [f"{out}/{name}.csv" for name in ("summary", "plants", "sources")]:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
     result, jobs = _plan(work, "discharge_validation", "--rerun-triggers", "mtime")
     assert result.returncode == 0, result.stderr[-2000:]
     assert jobs == {"hydrography90m", "discharge_validation"}
+
+
+def test_option_3s_columns_go_into_the_existing_release_alone(work):
+    """dilution_release, named for one run, patches the release file in place: nothing else runs."""
+    import hashlib
+    import json
+
+    rx = wf.config("release_export", wf.release_variant())
+    sources = wf.config("discharge_validation")["sources"]
+    truth = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:8])
+    for path in [wf.stamp("hydrosheds"), truth, rx["paths"]["release_filepath"], wf.stamp("hydrography90m")]:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+    result, jobs = _plan(work, "dilution_release", "--rerun-triggers", "mtime", "--config", "run_once=dilution_release")
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert jobs == {"dilution_release"}
+
+
+def test_the_release_is_exported_again_once_its_new_inputs_are_newer(work):
+    """The cluster's state on 3 Dec: the release from before option 3's columns, the WaterGAP 3 file and the real
+    outfalls copied in after it. release_export now reads them: under --rerun-triggers mtime it runs again (with
+    the new columns), and what reads the release after it."""
+    import hashlib
+    import json
+    import time
+
+    rx = wf.config("release_export", wf.release_variant())
+    sources = wf.config("discharge_validation")["sources"]
+    truth = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:8])
+    for path in [rx["paths"]["release_filepath"], wf.stamp("hydrosheds")]:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+    time.sleep(1.1)
+    for path in [truth, wf.stamp("hydrography90m")]:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+    os.utime(wf.config("river_flow")["paths"]["watergap3"])
+    result, jobs = _plan(work, "release_export", "--rerun-triggers", "mtime")
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert any(job.startswith("release_export") for job in jobs)
 
 
 def test_the_flow_comparison_runs_alone_after_the_validation(work):
@@ -246,11 +287,18 @@ def test_the_flow_comparison_runs_alone_after_the_validation(work):
     import hashlib
     import json
 
+    import time
+
     rx = wf.config("release_export", wf.release_variant())
     sources = wf.config("discharge_validation")["sources"]
     truth = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:8])
     out = wf.config("discharge_validation")["paths"]["output_dir"]
-    for path in [rx["paths"]["release_filepath"], wf.stamp("hydrosheds"), wf.stamp("hydrography90m"), truth] + [
+    for path in [wf.stamp("hydrosheds"), truth]:  # the release's inputs before the release
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+    os.utime(wf.config("river_flow")["paths"]["watergap3"])
+    time.sleep(1.1)
+    for path in [rx["paths"]["release_filepath"], wf.stamp("hydrography90m")] + [
         f"{out}/{name}.csv" for name in ("summary", "plants", "sources", "flows")
     ]:
         os.makedirs(os.path.dirname(path), exist_ok=True)

@@ -24,6 +24,8 @@ As the first release (Desktop/log/column_trim.ipynb, Sep 2026), with these chang
 - Where each plant's wastewater reaches a river or the sea (Eren, 30 Nov 2026): the columns of
   ``wwtp.data_merge.discharge`` (section ``discharge``), computed from the plant points: HYRIV_ID and
   RIVER_DIS are now ours for every plant; HydroWASTE's own are HW_HYRIV_ID and HW_RIVER_DIS (``renames``).
+- Option 3's outfall, the river flow there and the dilution (Eren, 3 Dec 2026): OUT_LON to DF_WG22
+  (``wwtp.data_merge.discharge_dilution.release_columns``; WaterGAP 3's values NaN outside its area).
 - ``weights`` (``weights_from_size``): the Voronoi weight the run used, sqrt(plant size in people), normalised
   within the plant's basin (``HYBAS_ID``), as the format's documentation describes the column. The layer's
   own ``weights`` hold 1/n for weight_method size. The sizes are recomputed with the variant's settings, and
@@ -48,6 +50,9 @@ from shapely import from_wkt, to_wkt
 
 from .data_merge.discharge import OUTPUT_COLUMNS as DISCHARGE_COLUMNS
 from .data_merge.discharge import assign as assign_discharge
+from .data_merge.discharge_dilution import RELEASE_COLUMNS as OUTFALL_COLUMNS
+from .data_merge.discharge_dilution import dilution_config
+from .data_merge.discharge_dilution import release_columns as assign_outfalls
 from .pipelines import create_pop_output_paths
 from .service_areas.size import calculate_buffer, plant_size_people
 from .starter import add_standard_override_arguments, load_config, parse_config_overrides
@@ -114,11 +119,13 @@ def build(gdf, cfg, sizes=None, discharge=None):
     """The two layers (service areas, points) of the release format from a population layer.
 
     ``sizes``: the plant sizes in people, one per row of ``gdf`` (needed with ``weights_from_size``).
-    ``discharge``: the discharge columns (``wwtp.data_merge.discharge.assign``), one row per row of ``gdf``.
+    ``discharge``: the discharge columns (``wwtp.data_merge.discharge.assign``) and option 3's
+    (``discharge_dilution.release_columns``), one row per row of ``gdf``.
     """
     columns, renames = list(cfg["columns"]), dict(cfg["renames"])
     source_of = {**{c: c for c in columns}, **{new: old for old, new in renames.items()}}
-    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"], *DISCHARGE_COLUMNS}
+    computed = {*DISCHARGE_COLUMNS, *OUTFALL_COLUMNS}
+    derived = {"SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID", *cfg["empty_columns"], *computed}
     needed = [source_of[c] for c in columns if c not in derived] + list(cfg["hw_id_columns"])
     needed += [c for rule in cfg["sources"] for c in [*rule["present"], *rule["id_columns"], *rule["where"]]]
     missing = sorted({c for c in needed if c not in gdf.columns and c not in derived})
@@ -134,7 +141,7 @@ def build(gdf, cfg, sizes=None, discharge=None):
     for column in columns:
         if column in cfg["empty_columns"]:
             out[column] = np.nan
-        elif column in DISCHARGE_COLUMNS:
+        elif column in computed:
             out[column] = discharge[column].iloc[np.flatnonzero(keep)].set_axis(out.index)
         elif column not in derived:
             out[column] = gdf[source_of[column]].to_numpy()
@@ -185,11 +192,18 @@ def main():
     source = create_pop_output_paths(cfg)["voronoi"][str(cfg["approach"])]
     target = cfg["paths"]["release_filepath"]
     logger.info("%s -> %s", source, target)
-    # the discharge columns first, with only the plant points loaded: the worker processes start as copies
-    wkt = pyogrio.read_dataframe(source, columns=["WKT_WWTP"], read_geometry=False)["WKT_WWTP"].astype(object)
+    # the discharge and option 3's columns first, with only the plant points and option 3's inputs loaded: the
+    # worker processes start as copies
+    dil_cfg = dilution_config()
+    inputs = ["ISO_2", dil_cfg["size_column"], dil_cfg["category_column"], dil_cfg["footprint_area_column"]]
+    table = pyogrio.read_dataframe(source, columns=["WKT_WWTP", *inputs], read_geometry=False)
+    wkt = table["WKT_WWTP"].astype(object)
     wkt = wkt.where(wkt.notna() & ~wkt.isin(cfg["missing_text"]), None)
     plants = gpd.GeoSeries(from_wkt(wkt.to_numpy()), crs=pyogrio.read_info(source)["crs"])
     discharge = assign_discharge(plants, load_config(script_name="discharge"))
+    outfalls = assign_outfalls(gpd.GeoDataFrame(table[inputs], geometry=plants.to_numpy(), crs=plants.crs), dil_cfg)
+    discharge = pd.concat([discharge, outfalls.set_axis(discharge.index)], axis=1)
+    del table, plants, outfalls
     gdf = gpd.read_file(source, engine="pyogrio")
     if len(gdf) != len(discharge):
         raise ValueError(f"{source} changed while it was read")

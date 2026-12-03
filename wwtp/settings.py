@@ -519,11 +519,14 @@ class DischargeDilution(Section):
     cap_km: list[PositiveFloat] = Field(min_length=2)
     flow_source: Literal["hydrorivers", "watergap3"]
     min_lake_km2: NonNegativeFloat
+    reach_snap_m: PositiveFloat
     block_deg: PositiveFloat
     paths: Paths
 
     @model_validator(mode="after")
     def _consistent(self):
+        if "release_report" not in self.paths:
+            raise ValueError("paths needs release_report")
         if len(self.cap_km) != len(self.size_breaks) + 1:
             raise ValueError("cap_km needs one cap more than size_breaks has breaks")
         if self.size_breaks != sorted(self.size_breaks):
@@ -1183,6 +1186,7 @@ OneTimeStage = Literal[
     "work_list",
     "plants_v3",
     "discharge_release",
+    "dilution_release",
 ]
 
 
