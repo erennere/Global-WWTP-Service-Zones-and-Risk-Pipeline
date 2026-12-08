@@ -147,11 +147,8 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
         by.loc[("dilution", 0), "relation"] == "same reach" and by.loc[("dilution", 0), "dilution_code"] == "flow_path"
     )
     assert by.loc[("mixed", 0), "relation"] == "same reach"  # the nearest reach (T), not the sea
-    # river flow at the real outfall and at the candidate's point (HydroRIVERS here: q of T x upstream area)
-    assert by.loc[("radius_0km", 0), "q_wg3_true"] > 0 and by.loc[("radius_0km", 0), "wg3_flow_true"] == "hydrorivers"
-    assert by.loc[("radius_0km", 0), "wg3_flow_log10"] < by.loc[("radius_10km", 0), "wg3_flow_log10"]  # T vs M
-    flows_csv = pd.read_csv(os.path.join(cfg["paths"]["output_dir"], "flows.csv"))
-    assert flows_csv.loc[0, "hydrorivers_m3s"] == "all" and flows_csv.loc[0, "outfalls"] >= 2
+    # no WaterGAP 3 flows any more (Eren, 8 Dec 2026)
+    assert not {c for c in plants.columns if "wg3" in c} and not (tmp_path / "out" / "flows.csv").exists()
     assert 4 not in plants["WASTE_ID"].tolist()  # no real outfall: not measured
     # United States: linked through the permit holder's location; only its external outfall with feature coordinates
     us = plants[(plants["candidate"] == "radius_0km") & (plants["WASTE_ID"] == 5)]

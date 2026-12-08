@@ -976,7 +976,7 @@ release_export:
     # the outfall (wwtp/data_merge/outfall.py): reported first, where the wastewater goes, the dilution outfall
     # (DIL_*), the modelled and the reported effluent, the canal flag (Eren, 3 Dec 2026, after Hanh Nguyen's
     # points). The river flow and dilution of WaterGAP 3 at 90 m (Q_*, UPA_KM2, DF_*) are out of the release (Eren,
-    # 8 Dec 2026); the dilution rule still uses them to place its outfall.
+    # 8 Dec 2026), and the dilution rule places its outfall with HydroRIVERS flows (discharge_dilution.flow_source).
     'OUT_SOURCE', 'OUT_ID', 'OUT_LON', 'OUT_LAT', 'OUT_DIST_KM', 'OUT_N_REPORTED', 'DEST_CODE', 'DEST_SOURCE',
     'DIL_CODE', 'DIL_WATER', 'DIL_HYRIV_ID', 'DIL_RIVER_DIS', 'DIL_LON', 'DIL_LAT', 'DIL_WKB', 'DIL_DIST_KM',
     'W_M3S', 'W_REPORTED_M3S', 'W_REPORTED_SRC', 'CANAL_FLAG', 'CANAL_TYPE', 'CANAL_M', 'CANAL_PLANT_M', 'epsg',
@@ -1125,8 +1125,10 @@ discharge_dilution:
   cap_km: [2, 5, 10, 20]
   # River flow: hydrorivers (DIS_AV_CMS / UPLAND_SKM of the nearest HydroRIVERS reach, times the cell's upstream
   # area: WaterGAP 2.2, 1971-2000, natural flow, downscaled by HydroSHEDS) or watergap3 (section river_flow:
-  # WaterGAP 3 pinned on our rivers; HydroRIVERS outside WaterGAP 3)
-  flow_source: 'watergap3'
+  # WaterGAP 3 pinned on our rivers; HydroRIVERS outside WaterGAP 3). hydrorivers (Eren, 8 Dec 2026: WaterGAP 3 and
+  # its downscaling are not needed); the 3 arc-second tiles (Hydrography90m) still carry the tracing where
+  # HydroSHEDS has no accumulation
+  flow_source: 'hydrorivers'
   # Lakes of HydroLAKES of at least this area are outfalls (downloaded by discharge_truth)
   min_lake_km2: 1
   # DIL_HYRIV_ID: the HydroRIVERS reach nearest to a river or lake outfall within this (as
@@ -1221,35 +1223,6 @@ river_flow:
     watergap3: '{data_dir}/watergap3/wastewater_contribution.nc'
     north_dir: '{data_dir}/north_90m'
     check_csv: '{data_dir}/release/discharge_validation/grid_check.csv'
-
-# WaterGAP 2.2 against WaterGAP 3 on every river in WaterGAP 3's area (wwtp/data_merge/flow_comparison.py, rule
-# flow_comparison after discharge_validation; Eren, 2 Dec 2026). WaterGAP 2.2 as the HydroSHEDS team downscaled
-# it: HydroRIVERS DIS_AV_CMS and RiverATLAS dis_m3_pmn (1971-2000, natural); WaterGAP 3: river_flow at 90 m.
-# Three comparisons: product (our flows at every reach's pour point), models (WaterGAP 3's own cell value at
-# every pin against HydroRIVERS on the same cell), method (our pins fed with WaterGAP 2.2 against HydroRIVERS).
-flow_comparison:
-  # RiverATLAS v1.0, shapefile (hydrosheds.org/hydroatlas links figshare file 20087486, 2.55 GB): tried in this
-  # order (login node). 3 Dec 2026: figshare.com/ndownloader answered with something else than a zip (logged
-  # now), data.hydrosheds.org/file/hydroatlas/... 404. A zip put at paths.riveratlas_zip by hand is kept
-  riveratlas_urls: ['https://ndownloader.figshare.com/files/20087486',
-                    'https://figshare.com/ndownloader/files/20087486']
-  user_agent: 'Mozilla/5.0 (compatible; wwtp-flow-comparison/1.0)'
-  connect_timeout_seconds: 30
-  request_timeout_seconds: 1800
-  # River size classes (DIS_AV_CMS, m³/s) and aridity classes (RiverATLAS ari_ix_cav: global aridity index x 100;
-  # UNEP: < 20 arid, 20-50 semi-arid, 50-65 dry sub-humid, >= 65 humid)
-  size_breaks: [1, 10, 100]
-  aridity_breaks: [20, 50, 65]
-  # Plants: share with a dilution factor below this at their real outfalls, with either model
-  df_threshold: 5
-  block_deg: 1
-  country_boundary_column: null
-  paths:
-    data_dir: null
-    overture: null
-    riveratlas_zip: '{data_dir}/riveratlas/RiverATLAS_Data_v10_shp.zip'
-    validation_plants: '{data_dir}/release/discharge_validation/plants.csv'
-    output_dir: '{data_dir}/release/discharge_validation'
 
 # The discharge locations against real, reported outfalls (wwtp/data_merge/discharge_validation.py, rule
 # discharge_validation, run again whenever the release file changes; Eren, 30 Nov 2026): our method at several
@@ -1348,9 +1321,6 @@ discharge_validation:
   large_plant_radii_km: [1, 2, 3, 5, 7, 10]
   # flow_within_x<factor>: the candidate reach's mean discharge within this factor of the real one
   flow_factor: 2
-  # Size classes of the real outfalls' rivers (HydroRIVERS mean discharge, m³/s) for WaterGAP 3 against HydroRIVERS
-  # (flows.csv)
-  flow_size_breaks: [1, 10, 100]
   paths:
     data_dir: null
     validation_dir: '{data_dir}/validation_data/outfalls'
@@ -2518,7 +2488,6 @@ workflow:
     osm_canals: {threads: 8, mem_mb: 65536, runtime: 720}
     outfall_release: {threads: 16, mem_mb: 131072, runtime: 480}
     discharge_validation: {threads: 16, mem_mb: 65536, runtime: 480}
-    flow_comparison: {threads: 32, mem_mb: 131072, runtime: 720}
     outfall_area_check: {threads: 2, mem_mb: 16384, runtime: 60}
     create_rasters: {threads: 16, mem_mb: 196608, runtime: 2880}
     find_unserved_pop: {threads: 8, mem_mb: 131072, runtime: 2880}  # whole islands as WKT (India alone: 0.56 GB)

@@ -147,8 +147,6 @@ TARGETS = {
     "osm_canals": "OpenStreetMap canals and drains of the planet (osmium; once), for the outfall's canal flag",
     "discharge_truth": "real outfalls (UWWTD, Canada, US) downloaded (login node), for discharge_validation",
     "hydrography90m": "3 arc-second tiles north of 60°N around the release's plants there (login node), for option 3",
-    "riveratlas": "RiverATLAS downloaded (login node), for flow_comparison",
-    "flow_comparison": "WaterGAP 2.2 (HydroRIVERS / RiverATLAS) against WaterGAP 3 on every river, after discharge_validation",
     "discharge_validation": "the release's discharge locations against real outfalls (UWWTD, Canada, US)",
     "outfall_area_check": "distance the dilution outfall to the real one by plant size, found correctly / incorrectly, after discharge_validation",
     "fill_missing_population": "population for the rows of the existing population layers that have none (no raster before), in place",
@@ -443,7 +441,7 @@ rule discharge_truth:
 
 
 # Option 3's river flow (section river_flow): the WaterGAP 3 team's NetCDF, copied to the cluster by hand (not
-# downloadable). North of 60°N the 3 arc-second Hydrography90m tiles of the release's plants there, downloaded on
+# downloadable), only with discharge_dilution.flow_source watergap3 (hydrorivers since 8 Dec 2026). North of 60°N the 3 arc-second Hydrography90m tiles of the release's plants there, downloaded on
 # the login node (a failed tile is logged in its manifest.json; those plants stay on the 15 arc-second grid).
 WATERGAP3 = ([wf.config("river_flow")["paths"]["watergap3"]]
              if wf.config("discharge_dilution")["flow_source"] == "watergap3" else [])
@@ -476,7 +474,7 @@ rule osm_canals:
 rule release_export:
     """The population layer of release_export's variant in the release format (two layers, columns in order), with
     the discharge columns (section discharge) and the outfall (section outfall: reported first from the real
-    outfalls of discharge_truth; destination, the dilution outfall (DIL_*, placed with WaterGAP 3's flows),
+    outfalls of discharge_truth; destination, the dilution outfall (DIL_*),
     effluent, canal flag from osm_canals). The Hydrography90m tiles are not an input (they are chosen from the release's plants): the
     ones of an earlier release are read when there. Nor are the canals: their first download would make the
     existing release again (and everything after it) before outfall_release patches it; release_export stops when
@@ -508,7 +506,7 @@ if "discharge_release" in ONCE:
 if "outfall_release" in ONCE:
     rule outfall_release:
         """Each plant's outfall (reported first, else the first river downhill of the file's discharge columns),
-        where the wastewater goes, the dilution outfall (DIL_*, placed with WaterGAP 3's flows), the effluent
+        where the wastewater goes, the dilution outfall (DIL_*), the effluent
         and the canal flag, added to the existing release file, in place (`--config
         run_once=outfall_release`; after discharge_release when those change). The release file is not an input
         (as discharge_release)."""
@@ -522,12 +520,11 @@ if "outfall_release" in ONCE:
 
 
 DV_OUT = [f"{DV['output_dir']}/{name}.csv"
-          for name in ("summary", "plants", "sources", "flows", "canal_check", "destination_check")]
+          for name in ("summary", "plants", "sources", "canal_check", "destination_check")]
 rule discharge_validation:
     """The release's discharge locations against real outfalls (UWWTD, Canada WSER, US ICIS-NPDES): our radii,
-    HydroWASTE, the nearest reach, option 3; river flow (WaterGAP 3 at 90 m) at the real outfalls and at every
-    candidate; the canal flag against real outfalls on canals; reported against modelled destination. Runs again
-    whenever the release file changes."""
+    HydroWASTE, the nearest reach, option 3 and option 3 with the large-plant rule; the canal flag against real
+    outfalls on canals; reported against modelled destination. Runs again whenever the release file changes."""
     input: RX["paths"]["release_filepath"], wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP, WATERGAP3,
            wf.stamp("hydrography90m"), CANALS
     output: DV_OUT
@@ -552,35 +549,6 @@ rule outfall_area_check:
     log: wf.log("outfall_area_check")
     threads: threads("outfall_area_check")
     resources: **res("outfall_area_check")
-    shell: STAGE
-
-
-# WaterGAP 2.2 (HydroRIVERS, RiverATLAS) against WaterGAP 3 (river_flow) on every river in WaterGAP 3's area.
-# RiverATLAS is downloaded on the login node; a failed download leaves the comparison without WaterGAP 2.2's
-# lowest month (logged), so only the stamp is an output.
-FC = wf.config("flow_comparison")["paths"]
-FC_OUT = [FC["output_dir"] + "/" + name
-          for name in ("flow_comparison.csv", "flow_comparison_plants.csv", "flow_comparison_reaches.gpkg")]
-rule riveratlas:
-    """RiverATLAS v1.0 (WaterGAP 2.2's mean and lowest month per HydroRIVERS reach), downloaded (needs internet:
-    local)."""
-    localrule: True
-    output: touch(wf.stamp("riveratlas"))
-    params: module="data_merge.flow_comparison", cli=["fetch"]
-    log: wf.log("riveratlas")
-    shell: STAGE
-
-
-rule flow_comparison:
-    """WaterGAP 3 at 90 m against WaterGAP 2.2 at every reach's pour point, at the pins (models only) and our
-    method fed with WaterGAP 2.2; plants' dilution with either model (from discharge_validation's plants.csv)."""
-    input: wf.stamp("hydrosheds"), DIS["rivers"], WATERGAP3, wf.stamp("hydrography90m"), wf.stamp("riveratlas"),
-           FC["validation_plants"]
-    output: FC_OUT
-    params: module="data_merge.flow_comparison", cli=["run"]
-    log: wf.log("flow_comparison")
-    threads: threads("flow_comparison")
-    resources: **res("flow_comparison")
     shell: STAGE
 
 

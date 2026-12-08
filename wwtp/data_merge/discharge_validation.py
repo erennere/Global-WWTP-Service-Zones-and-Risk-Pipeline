@@ -48,12 +48,9 @@ Candidates, each with a reach, a point and a type (river / sea / inland_sink / n
 Measures per plant and candidate, against the plant's outfall nearest to the candidate's point:
 ``dist_km`` (candidate point to the real outfall), ``type_ok`` (river for FW, sea for CW; ES and land not scored),
 ``same_reach``, ``relation`` (same reach / ours upstream / ours downstream / other river / ours none, along
-HydroRIVERS), ``flow_log10`` (|log10| of the candidate reach's mean discharge over the real reach's),
-``wg3_flow_log10`` (the same with the river flow at the two points themselves, each on the 90 m cell of its
-reach's river: section river_flow, WaterGAP 3 at 90 m, HydroRIVERS outside it; also ``q_wg3_true`` /
-``q_wg3_cand`` (mean), ``low_wg3_*`` (lowest month), ``wg3_flow_*`` (where the flow comes from) and
-``q_hr_true`` (HydroRIVERS on the same cell)). Summaries for all plants, per water body type, per country and for
-the plants HydroWASTE has an outfall for (head to head).
+HydroRIVERS), ``flow_log10`` (|log10| of the candidate reach's mean discharge over the real reach's, HydroRIVERS
+DIS_AV_CMS). Summaries for all plants, per water body type, per country and for the plants HydroWASTE has an
+outfall for (head to head). No WaterGAP 3 flows (Eren, 8 Dec 2026: WaterGAP 3 and its downscaling are not needed).
 
 Hanh Nguyen's points (3 Dec 2026; section outfall, wwtp/data_merge/outfall.py): ``modelled_destination`` per plant
 (the first river downhill: river, sea, inland_sink, unresolved; a summary group); canal_check.csv: the canal flag
@@ -62,11 +59,9 @@ outfall's ``canal_on_m``): per distance of ``canal_check_m`` the plants flagged,
 of first rivers on the real outfall's reach by flag; destination_check.csv: UWWTD's reported destination against
 the modelled one, plants per pair.
 
-Writes ``paths.output_dir``/plants.csv (one row per plant and candidate), summary.csv, flows.csv (WaterGAP 3 at the
-real outfalls against HydroRIVERS on the same cell (q of the nearest reach x upstream area), by river size
-(DIS_AV_CMS of the reach, ``flow_size_breaks``) and where the flow comes from: median ratio, share within
-``flow_factor``, lowest month over mean), canal_check.csv, destination_check.csv and sources.csv (each truth
-file: used or why not, its outfalls, the plants linked to it); prints the summaries and the sources.
+Writes ``paths.output_dir``/plants.csv (one row per plant and candidate), summary.csv, canal_check.csv,
+destination_check.csv and sources.csv (each truth file: used or why not, its outfalls, the plants linked to it);
+prints the summaries and the sources.
 
 ``linked_truth`` (the real outfalls linked to the plants) also gives outfall its reported outfalls.
 """
@@ -565,65 +560,6 @@ def flows(reaches, table):
     return np.where((rows >= 0) & ~np.isnan(ids), table["dis"][np.maximum(rows, 0)], np.nan)
 
 
-def reach_areas(reaches, table):
-    """(start, end) km² of each reach (NaN without one)."""
-    ids = dis.reach_ids(np.asarray(reaches, dtype=object))
-    rows = dis.reach_rows(table, np.nan_to_num(ids, nan=-1).astype("int64"))
-    ok = (rows >= 0) & ~np.isnan(ids)
-    at = np.maximum(rows, 0)
-    return np.column_stack([np.where(ok, table["start"][at], np.nan), np.where(ok, table["end"][at], np.nan)])
-
-
-def point_flows(plants, table, cfg):
-    """River flow (river_flow: WaterGAP 3 at 90 m, HydroRIVERS outside it) at every real outfall into a river and
-    at every candidate's point on a river, each on the cell of its reach's river (dil.snap): plants gets
-    q_wg3_true / q_wg3_cand (mean, m³/s), low_wg3_true / low_wg3_cand (lowest month), wg3_flow_true /
-    wg3_flow_cand (where the flow comes from), q_hr_true (HydroRIVERS at the same cell) and wg3_flow_log10
-    (|log10| of the candidate's flow over the real outfall's). Also the table of WaterGAP 3 against HydroRIVERS at
-    the real outfalls, by river size (DIS_AV_CMS of the real outfall's reach)."""
-    on_river = plants["kind"].isin([FRESHWATER, ESTUARY]) & ~plants["at_plant"].astype(bool)
-    cand_river = plants["type"] == dis.RIVER
-    sides = {"true": ("lon", "lat", "true_reach", on_river), "cand": ("lon_cand", "lat_cand", "reach", cand_river)}
-    pts = pd.concat([plants.loc[mask, [x, y, reach]].set_axis(["lon", "lat", "reach"], axis=1)
-                     for x, y, reach, mask in sides.values()])  # fmt: skip
-    pts["reach"] = dis.reach_ids(pts["reach"])  # one key type for both sides (int, Float64, text)
-    pts = pts.dropna(subset=["lon", "lat"]).drop_duplicates().reset_index(drop=True)
-    run_cfg = dil.setup(cfg["dilution"])
-    got = dil.flows_at(pts["lon"].to_numpy(float), pts["lat"].to_numpy(float), run_cfg,
-                       reach_areas(pts["reach"], table))  # fmt: skip
-    pts = pd.concat([pts, got], axis=1)
-    for side, (x, y, reach, mask) in sides.items():
-        keys = plants[[x, y, reach]].set_axis(["lon", "lat", "reach"], axis=1)
-        keys = keys.assign(reach=dis.reach_ids(keys["reach"]))
-        joined = keys.merge(pts, on=["lon", "lat", "reach"], how="left")
-        plants[f"q_wg3_{side}"] = np.where(mask, joined["q"].to_numpy(float), np.nan)
-        plants[f"low_wg3_{side}"] = np.where(mask, joined["low"].to_numpy(float), np.nan)
-        plants[f"wg3_flow_{side}"] = np.where(mask, joined["flow"].to_numpy(object), None)
-        if side == "true":
-            plants["q_hr_true"] = np.where(mask, joined["hydrorivers"].to_numpy(float), np.nan)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.abs(np.log10(plants["q_wg3_cand"] / plants["q_wg3_true"]))
-    plants["wg3_flow_log10"] = np.where(np.isfinite(ratio), ratio, np.nan)
-    # WaterGAP 3 against HydroRIVERS at the real outfalls (one row per outfall), both on the same cell
-    real = plants[on_river].drop_duplicates(["plant", "outfall", "lon", "lat"])
-    real = real.assign(hydrorivers=flows(real["true_reach"], table)).dropna(subset=["hydrorivers", "q_wg3_true"])
-    real = real[(real["hydrorivers"] > 0) & (real["q_wg3_true"] > 0) & (real["q_hr_true"] > 0)]
-    real["log10_wg3_over_hr"] = np.log10(real["q_wg3_true"] / real["q_hr_true"])
-    breaks = [float(b) for b in cfg["flow_size_breaks"]]
-    labels = [f"<{breaks[0]:g}"] + [f"{a:g}-{b:g}" for a, b in zip(breaks[:-1], breaks[1:])] + [f">={breaks[-1]:g}"]
-    real["size"] = pd.cut(real["hydrorivers"], [0, *breaks, np.inf], labels=labels, right=False)
-    factor = np.log10(float(cfg["flow_factor"]))
-    rows = []
-    for (size, flag), d in [(("all", "all"), real)] + list(real.groupby(["size", "wg3_flow_true"], observed=True)):
-        rows.append({"hydrorivers_m3s": size, "flow": flag, "outfalls": len(d),
-                     "median_hydrorivers_reach": d["hydrorivers"].median(),
-                     "median_hydrorivers_here": d["q_hr_true"].median(), "median_wg3": d["q_wg3_true"].median(),
-                     "median_log10_wg3_over_hr": d["log10_wg3_over_hr"].median(),
-                     f"within_x{cfg['flow_factor']:g}": (d["log10_wg3_over_hr"].abs() <= factor).mean(),
-                     "median_wg3_low_over_mean": (d["low_wg3_true"] / d["q_wg3_true"]).median()})  # fmt: skip
-    return plants, pd.DataFrame(rows)
-
-
 def summarize(plants, cfg):
     """Shares and medians per candidate and group (all, head to head with HydroWASTE, water body type, country,
     option 3's code of the plant, modelled destination, people served below or above ``large_plant_people``)."""
@@ -652,8 +588,6 @@ def summarize(plants, cfg):
                 "ours_downstream": (rel == "ours downstream").mean(), "other_river": (rel == "other river").mean(),
                 "ours_none": (rel == "ours none").mean(), "median_flow_log10": d["flow_log10"].median(),
                 f"flow_within_x{cfg['flow_factor']:g}": (d["flow_log10"].dropna() <= factor).mean(),
-                "median_wg3_flow_log10": d["wg3_flow_log10"].median(),
-                f"wg3_flow_within_x{cfg['flow_factor']:g}": (d["wg3_flow_log10"].dropna() <= factor).mean(),
             }  # fmt: skip
             rows.append(row)
     return pd.DataFrame(rows)
@@ -836,7 +770,6 @@ def run(cfg, release_cfg):
     destination = pd.Series(outfall.modelled_destination(first["type"].astype(str), first["check"].astype(str)),
                             index=first.index)  # fmt: skip
     plants["modelled_destination"] = plants["plant"].map(destination)
-    plants, flow_table = point_flows(plants, table, cfg)
     summary = summarize(plants, cfg)
     canals = canal_check(truth, points, first, cfg)
     destinations = destination_check(truth, first, points, cfg)
@@ -844,7 +777,7 @@ def run(cfg, release_cfg):
         plants.to_csv(tmp, index=False)
     with atomic_output(os.path.join(out, "summary.csv")) as tmp:
         summary.to_csv(tmp, index=False)
-    for name, df in (("flows", flow_table), ("canal_check", canals), ("destination_check", destinations)):
+    for name, df in (("canal_check", canals), ("destination_check", destinations)):
         with atomic_output(os.path.join(out, f"{name}.csv")) as tmp:
             df.to_csv(tmp, index=False)
     with pd.option_context("display.width", 250, "display.max_columns", 30, "display.float_format", "{:.3f}".format):
@@ -858,13 +791,10 @@ def run(cfg, release_cfg):
         print(
             f"\n== option 3 code\n{summary[summary['group'] == 'option 3 code'].drop(columns='group').to_string(index=False)}"
         )
-        print(
-            f"\n== river flow at the real outfalls: WaterGAP 3 at 90 m vs HydroRIVERS\n{flow_table.to_string(index=False)}"
-        )
         print(f"\n== canal flag against the real outfalls on canals\n{canals.to_string(index=False)}")
         print(f"\n== where the wastewater goes: reported against modelled\n{destinations.to_string(index=False)}")
         print(f"\n== sources\n{sources.to_string(index=False)}")
-    print(f"\nwritten: {out}/plants.csv, summary.csv, flows.csv, canal_check.csv, destination_check.csv, sources.csv")
+    print(f"\nwritten: {out}/plants.csv, summary.csv, canal_check.csv, destination_check.csv, sources.csv")
     return plants, summary, sources
 
 

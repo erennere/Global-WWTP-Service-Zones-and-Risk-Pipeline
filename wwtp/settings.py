@@ -574,30 +574,6 @@ class RiverFlow(Section):
         return self
 
 
-class FlowComparison(Section):
-    """WaterGAP 2.2 against WaterGAP 3 on every river (wwtp/data_merge/flow_comparison.py)."""
-
-    riveratlas_urls: list[str] = Field(min_length=1)
-    user_agent: str
-    connect_timeout_seconds: PositiveInt
-    request_timeout_seconds: PositiveInt
-    size_breaks: list[PositiveFloat] = Field(min_length=1)
-    aridity_breaks: list[NonNegativeFloat] = Field(min_length=1)
-    df_threshold: Annotated[float, Field(gt=1)]
-    block_deg: PositiveFloat
-    country_boundary_column: str
-    paths: Paths
-
-    @model_validator(mode="after")
-    def _consistent(self):
-        if self.size_breaks != sorted(self.size_breaks) or self.aridity_breaks != sorted(self.aridity_breaks):
-            raise ValueError("size_breaks and aridity_breaks must be ascending")
-        missing = {"overture", "riveratlas_zip", "validation_plants", "output_dir"} - set(self.paths)
-        if missing:
-            raise ValueError(f"paths needs {sorted(missing)}")
-        return self
-
-
 class OutfallSize(Strict):
     """One plant size of outfall_area_check: release column, axis label, label of plants without it, class breaks."""
 
@@ -678,7 +654,6 @@ class DischargeValidation(Section):
     large_plant_people: PositiveFloat
     large_plant_radii_km: list[PositiveFloat] = Field(min_length=1)
     flow_factor: Annotated[float, Field(gt=1)]
-    flow_size_breaks: list[PositiveFloat] = Field(min_length=1)
     paths: Paths
 
     @model_validator(mode="after")
@@ -1399,7 +1374,6 @@ SECTIONS: dict[str, type[Section]] = {
     "discharge": Discharge,
     "discharge_dilution": DischargeDilution,
     "river_flow": RiverFlow,
-    "flow_comparison": FlowComparison,
     "outfall_area_check": OutfallAreaCheck,
     "discharge_validation": DischargeValidation,
     "osm_canals": OsmCanals,
