@@ -1,25 +1,27 @@
-"""How far Sukanya Randhawa's outfall (option 3) lies from the real one, by plant size (tank area), for the outfalls
+"""How far the dilution outfall lies from the real one, by plant size (tank area), for the outfalls
 found correctly and incorrectly (stage outfall_area_check, after discharge_validation; Eren, 8 Dec 2026).
 
 Settings: config.yaml, section ``outfall_area_check`` (discharge_dilution's ``footprint_area_column`` for the plant
 size, release_export for the release file). Command: ``python -m wwtp.data_merge.outfall_area_check``.
 
 The plants with a real outfall away from the plant whose real outfall lies on a HydroRIVERS reach
-(discharge_validation's plants.csv, candidate ``candidate``): found correctly where Sukanya's outfall lies on the real
+(discharge_validation's plants.csv, candidate ``candidate``): found correctly where the dilution outfall lies on the real
 outfall's reach (same_reach), else incorrectly. Their plant size from the release (points layer, by WASTE_ID): the
-tank area (total_area, all detected tanks, m²; the footprint option 3 searches the bank from). The distance is the
-one between Sukanya's outfall and the real one (dist_km).
+tank area (total_area, all detected tanks, m²; the footprint the dilution rule searches the bank from). The distance is the
+one between the dilution outfall and the real one (dist_km).
 
-Per plant (``outfall_area_plants.csv``): WASTE_ID, country, source of the real outfall, option 3's code, tank area and
+Per plant (``outfall_area_plants.csv``): WASTE_ID, country, source of the real outfall, the dilution rule's code, tank area and
 its class (``area_breaks_m2``; none: no tanks detected), the distance, found correctly or not, the relation of the
 two reaches along HydroRIVERS and both points.
 
 Summary (``outfall_area_summary.csv``): per group (correctly, incorrectly, all) and size class (and all classes):
 the plants, their share of the group, the median tank area and the distance (median, quartiles, 90th percentile).
 
-Figure (``outfall_area_check.png`` and ``.pdf``): the distance against the tank area, a) the outfalls found correctly,
-b) incorrectly (plants without detected tanks in a strip of their own), with the running median and quartiles
-(``bins_per_decade`` log bins of the tank area, at least ``min_bin_plants`` plants); c) both running medians.
+Figure (``outfall_area_check.png`` and ``.pdf``, linear axes): the distance (m) against the tank area, a) the outfalls
+found correctly, b) incorrectly (plants without detected tanks in a strip of their own), with the median and the 25th
+and 75th percentile (the middle half of the plants) in ``size_bins`` bins of the tank area holding the same number of
+plants; c) both medians. The axes end at the ``axis_quantile`` of the tank area and of each panel's distances; the
+plants beyond are counted in the panel.
 """
 
 from __future__ import annotations
@@ -46,7 +48,6 @@ NO_TANKS = "none"
 # Figure colours (the dataviz reference palette, light mode): the two groups the first two categorical slots
 INK, INK_2, GRID = "#191919", "#666666", "#e5e5e5"
 COLOURS = {CORRECT: "#257de0", INCORRECT: "#f47230"}
-MIN_KM = 0.001  # the log axis starts at 1 m
 
 
 # --------------------------------------------------------------------------- #
@@ -92,7 +93,7 @@ def plant_table(validation, release, cfg, area_column):
     out["distance_km"] = scored["dist_km"].to_numpy(float)
     out["found"] = np.where(same[same.notna()].to_numpy() == 1, CORRECT, INCORRECT)
     out["relation"] = scored["relation"].to_numpy(object)
-    out["sukanya_lon"], out["sukanya_lat"] = scored["lon_cand"].to_numpy(float), scored["lat_cand"].to_numpy(float)
+    out["model_lon"], out["model_lat"] = scored["lon_cand"].to_numpy(float), scored["lat_cand"].to_numpy(float)
     out["real_lon"], out["real_lat"] = scored["lon"].to_numpy(float), scored["lat"].to_numpy(float)
     return out, order, int(len(v) - len(scored))
 
@@ -116,17 +117,13 @@ def summarize(plants, order):
     return pd.DataFrame(rows)
 
 
-def running(area, km, cfg):
-    """Running median and quartiles of ``km`` in log bins of ``area`` (``bins_per_decade``; bins with at least
-    ``min_bin_plants`` plants): bin centre, median, p25, p75."""
-    area, km = np.asarray(area, float), np.asarray(km, float)
-    lo, hi = np.floor(np.log10(area.min())), np.ceil(np.log10(area.max()))
-    edges = 10 ** np.arange(lo, hi + 1e-9, 1 / int(cfg["bins_per_decade"]))
-    rows = []
-    for a, b in zip(edges[:-1], edges[1:]):
-        v = km[(area >= a) & (area < b)]
-        if len(v) >= int(cfg["min_bin_plants"]):
-            rows.append((np.sqrt(a * b), np.median(v), np.quantile(v, 0.25), np.quantile(v, 0.75)))
+def running(area, km, bins):
+    """Median and quartiles of ``km`` in ``bins`` bins of ``area`` holding the same number of plants: per bin its
+    median area, the median, the 25th and the 75th percentile of ``km``."""
+    order = np.argsort(np.asarray(area, float), kind="stable")
+    area, km = np.asarray(area, float)[order], np.asarray(km, float)[order]
+    rows = [(np.median(area[i]), np.median(km[i]), np.quantile(km[i], 0.25), np.quantile(km[i], 0.75))
+            for i in np.array_split(np.arange(len(area)), min(int(bins), len(area))) if len(i)]  # fmt: skip
     return np.array(rows).reshape(-1, 4)
 
 
@@ -143,87 +140,94 @@ def style(ax):
     ax.set_axisbelow(True)
 
 
-def km_axis(ax):
-    ax.set_yscale("log")
-    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
+def thousands(ax, axis):
+    getattr(ax, f"{axis}axis").set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
 
 
-def scatter_panel(fig, spec, plants, group, ylim, xlim, cfg, rng, letter):
-    """The distance against the tank area of one group: a strip for plants without detected tanks, the scatter with
-    the running median and quartiles."""
+def scatter_panel(fig, spec, plants, group, xmax, cfg, rng, letter):
+    """The distance against the tank area of one group: a strip for the plants without detected tanks, the scatter
+    with the median and the 25th and 75th percentiles per size bin; the axes end at ``axis_quantile`` (the plants
+    beyond them are counted in the panel)."""
     g = plants[plants["found"] == group]
-    tanks = g["tank_area_m2"].to_numpy(float) > 0
-    km = np.clip(g["distance_km"].to_numpy(float), MIN_KM, None)
+    area, m = g["tank_area_m2"].to_numpy(float), g["distance_km"].to_numpy(float) * 1000
+    tanks = area > 0
+    ymax = float(np.quantile(m, float(cfg["axis_quantile"])))
     colour = COLOURS[group]
     inner = spec.subgridspec(1, 2, width_ratios=[1, 7], wspace=0.04)
     strip, ax = fig.add_subplot(inner[0]), fig.add_subplot(inner[1])
     for a in (strip, ax):
         style(a)
-        km_axis(a)
-        a.set_ylim(*ylim)
-    strip.scatter(rng.uniform(-0.3, 0.3, (~tanks).sum()), km[~tanks], s=5, color=colour, alpha=0.3, linewidths=0)
+        a.set_ylim(0, ymax * 1.02)
+        thousands(a, "y")
+    shown = m <= ymax
+    strip.scatter(rng.uniform(-0.3, 0.3, (~tanks & shown).sum()), m[~tanks & shown], s=6, color=colour, alpha=0.35,
+                  linewidths=0)  # fmt: skip
     if (~tanks).any():
-        q = np.quantile(km[~tanks], [0.25, 0.5, 0.75])
-        strip.plot([-0.4, 0.4], [q[1]] * 2, color=INK, linewidth=2)
-        strip.plot([-0.4, 0.4], [q[0]] * 2, color=INK, linewidth=1, linestyle=(0, (3, 2)))
-        strip.plot([-0.4, 0.4], [q[2]] * 2, color=INK, linewidth=1, linestyle=(0, (3, 2)))
+        q25, q50, q75 = np.quantile(m[~tanks], [0.25, 0.5, 0.75])
+        strip.plot([-0.4, 0.4], [q50] * 2, color=INK, linewidth=2)
+        for q in (q25, q75):
+            strip.plot([-0.4, 0.4], [q] * 2, color=INK, linewidth=1, linestyle=(0, (3, 2)))
     strip.set_xlim(-0.5, 0.5)
     strip.set_xticks([0], [f"no tanks\n{(~tanks).sum():,}"])
-    strip.set_ylabel("distance Sukanya's outfall to the real outfall (km, log)", color=INK_2, fontsize=9.5)
-    ax.scatter(g["tank_area_m2"].to_numpy(float)[tanks], km[tanks], s=5, color=colour, alpha=0.3, linewidths=0)
-    line = running(g["tank_area_m2"].to_numpy(float)[tanks], km[tanks], cfg)
-    ax.plot(line[:, 0], line[:, 1], color=INK, linewidth=2, label="running median")
-    ax.plot(line[:, 0], line[:, 2], color=INK, linewidth=1, linestyle=(0, (3, 2)), label="quartiles")
-    ax.plot(line[:, 0], line[:, 3], color=INK, linewidth=1, linestyle=(0, (3, 2)))
-    ax.set_xscale("log")
-    ax.set_xlim(*xlim)
-    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    strip.set_ylabel("distance between the modelled and the real outfall (m)", color=INK_2, fontsize=9.5)
+    inside = tanks & shown & (area <= xmax)
+    ax.scatter(area[inside], m[inside], s=6, color=colour, alpha=0.35, linewidths=0)
+    line = running(area[tanks], m[tanks], cfg["size_bins"])
+    keep = line[:, 0] <= xmax
+    ax.plot(line[keep, 0], line[keep, 1], color=INK, linewidth=2, marker="o", markersize=4, label="median")
+    ax.plot(line[keep, 0], line[keep, 2], color=INK, linewidth=1, linestyle=(0, (3, 2)),
+            label="25th and 75th percentile: the middle half of the plants")  # fmt: skip
+    ax.plot(line[keep, 0], line[keep, 3], color=INK, linewidth=1, linestyle=(0, (3, 2)))
+    ax.set_xlim(0, xmax)
+    thousands(ax, "x")
     ax.tick_params(labelleft=False)
-    ax.set_xlabel("plant size: tank area (total_area, m², log)", color=INK_2, fontsize=9.5)
-    median = np.median(g["distance_km"])
-    ax.set_title(f"{letter}  Found {group}: {len(g):,} plants, median distance {median * 1000:,.0f} m",
+    ax.set_xlabel("plant size: tank area (total_area, m²)", color=INK_2, fontsize=9.5)
+    q25, q50, q75 = np.quantile(m, [0.25, 0.5, 0.75])
+    ax.set_title(f"{letter}  Found {group}: {len(g):,} plants\nmedian {q50:,.0f} m; middle half {q25:,.0f}-{q75:,.0f} m",
                  loc="left", fontsize=11.5, color=INK, pad=8)  # fmt: skip
-    ax.legend(frameon=False, fontsize=8.5, labelcolor=INK, loc="upper left")
-    return ax
+    beyond = int((~shown | (tanks & (area > xmax))).sum())
+    ax.text(0.99, 0.99, f"{beyond:,} plants beyond the axes, not shown", transform=ax.transAxes, ha="right", va="top",
+            fontsize=8.5, color=INK_2)  # fmt: skip
+    ax.legend(frameon=False, fontsize=8.5, labelcolor=INK, loc="upper left", bbox_to_anchor=(0, 0.94))
 
 
 def figure(plants, unscored, cfg, path_png, path_pdf):
     """Panels a-c (see the module)."""
     rng = np.random.default_rng(0)
-    km = np.clip(plants["distance_km"].to_numpy(float), MIN_KM, None)
-    ylim = (10 ** np.floor(np.log10(km.min())), 10 ** np.ceil(np.log10(km.max())))
     area = plants["tank_area_m2"].to_numpy(float)
-    area = area[area > 0]
-    xlim = (area.min() / 1.5, area.max() * 1.5)
+    xmax = float(np.quantile(area[area > 0], float(cfg["axis_quantile"])))
     n_ok = int((plants["found"] == CORRECT).sum())
-    fig = plt.figure(figsize=(19, 7.2))
+    fig = plt.figure(figsize=(19, 7.4))
     fig.patch.set_facecolor("white")
     grid = fig.add_gridspec(1, 3, width_ratios=[1, 1, 0.85], wspace=0.16)
-    fig.suptitle(f"Distance between Sukanya's outfall (option 3) and the real outfall, by plant size: found correctly "
-                 f"{n_ok:,} of {len(plants):,} ({n_ok / len(plants):.0%}), incorrectly {len(plants) - n_ok:,}",
+    fig.suptitle(f"Distance between the modelled and the real outfall, by plant size: found correctly {n_ok:,} of "
+                 f"{len(plants):,} ({n_ok / len(plants):.0%}), incorrectly {len(plants) - n_ok:,}",
                  x=0.01, ha="left", fontsize=14, color=INK)  # fmt: skip
     fig.text(0.01, 0.875, "Found correctly: on the real outfall's HydroRIVERS reach. Plants with a reported outfall more "
-             f"than 100 m from the plant, on a reach (UWWTD, US ICIS-NPDES);\n{unscored:,} more have their real outfall "
-             "off the rivers (sea, no reach within 1 km) and are left out. Running median and quartiles in log bins of "
-             "the tank area.", fontsize=9, color=INK_2, linespacing=1.5)  # fmt: skip
+             f"than 100 m from the plant, on a reach (UWWTD, US ICIS-NPDES); {unscored:,} more have their real outfall\n"
+             "off the rivers (sea, no reach within 1 km) and are left out. Median and percentiles in "
+             f"{int(cfg['size_bins'])} size bins of equal plant numbers; axes end at the "
+             f"{float(cfg['axis_quantile']):.0%} percentile.", fontsize=9, color=INK_2, linespacing=1.5)  # fmt: skip
     for k, (group, letter) in enumerate(((CORRECT, "a"), (INCORRECT, "b"))):
-        scatter_panel(fig, grid[k], plants, group, ylim, xlim, cfg, rng, letter)
+        scatter_panel(fig, grid[k], plants, group, xmax, cfg, rng, letter)
     ax = fig.add_subplot(grid[2])
     style(ax)
-    km_axis(ax)
     for group in (CORRECT, INCORRECT):
         g = plants[(plants["found"] == group) & (plants["tank_area_m2"] > 0)]
-        line = running(g["tank_area_m2"], np.clip(g["distance_km"], MIN_KM, None), cfg)
+        line = running(g["tank_area_m2"], g["distance_km"] * 1000, cfg["size_bins"])
+        line = line[line[:, 0] <= xmax]
         ax.fill_between(line[:, 0], line[:, 2], line[:, 3], color=COLOURS[group], alpha=0.12, linewidth=0)
-        ax.plot(line[:, 0], line[:, 1], color=COLOURS[group], linewidth=2, label=f"found {group}")
-    ax.set_xscale("log")
-    ax.set_xlim(*xlim)
-    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
-    ax.set_xlabel("plant size: tank area (total_area, m², log)", color=INK_2, fontsize=9.5)
-    ax.set_ylabel("distance (km, log): median, band quartiles", color=INK_2, fontsize=9.5)
-    ax.set_title("c  Both, running median and quartiles", loc="left", fontsize=11.5, color=INK, pad=8)
+        ax.plot(line[:, 0], line[:, 1], color=COLOURS[group], linewidth=2, marker="o", markersize=4,
+                label=f"found {group}")  # fmt: skip
+    ax.set_xlim(0, xmax)
+    ax.set_ylim(0, None)
+    thousands(ax, "x")
+    thousands(ax, "y")
+    ax.set_xlabel("plant size: tank area (total_area, m²)", color=INK_2, fontsize=9.5)
+    ax.set_ylabel("distance (m): median, band 25th-75th percentile", color=INK_2, fontsize=9.5)
+    ax.set_title("c  Both: median and middle half per size bin", loc="left", fontsize=11.5, color=INK, pad=8)
     ax.legend(frameon=False, fontsize=9, labelcolor=INK, loc="upper left")
-    fig.subplots_adjust(left=0.05, right=0.985, top=0.79, bottom=0.12)
+    fig.subplots_adjust(left=0.05, right=0.985, top=0.76, bottom=0.12)
     for path in (path_png, path_pdf):
         with atomic_output(path) as tmp:
             fig.savefig(tmp, dpi=int(cfg["figure_dpi"]), facecolor="white")

@@ -599,12 +599,12 @@ class FlowComparison(Section):
 
 
 class OutfallAreaCheck(Section):
-    """Sukanya Randhawa's outfall against the real ones by plant size (wwtp/data_merge/outfall_area_check.py)."""
+    """the dilution outfall against the real ones by plant size (wwtp/data_merge/outfall_area_check.py)."""
 
     candidate: str
     area_breaks_m2: list[PositiveFloat] = Field(min_length=1)
-    bins_per_decade: PositiveInt
-    min_bin_plants: PositiveInt
+    size_bins: PositiveInt
+    axis_quantile: Annotated[float, Field(gt=0, le=1)]
     figure_dpi: PositiveInt
     paths: Paths
 

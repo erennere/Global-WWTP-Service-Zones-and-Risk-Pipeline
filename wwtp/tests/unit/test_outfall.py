@@ -1,5 +1,5 @@
-"""The plant's outfall in the release (wwtp.data_merge.outfall): reported first, destination, Sukanya Randhawa's
-outfall (option 3), canal flag, effluent; on the made-up world of test_discharge (creek plants drain into tributary T, reach 5, which joins the main
+"""The plant's outfall in the release (wwtp.data_merge.outfall): reported first, destination, the dilution
+outfall, canal flag, effluent; on the made-up world of test_discharge (creek plants drain into tributary T, reach 5, which joins the main
 river M, reach 2) with the real outfalls of test_discharge_validation."""
 
 import os
@@ -99,15 +99,15 @@ def test_reported_outfalls_first_with_their_destination_canal_and_effluent(tmp_p
     assert by.loc["DE4", "HYRIV_ID"] == 2 and by.loc["DE4", "RIVER_DIS"] == 50.0
     w = PEOPLE * RATE / 1000 / 86400
     assert by.loc["DE4", "W_M3S"] == pytest.approx(w)
-    # Sukanya's outfall (option 3) for every plant, next to the outfall: what option 3 itself gives, with its point
+    # the dilution outfall for every plant, next to the outfall: what discharge_dilution itself gives, with its point
     # as WKB, its reach's discharge and its distance from the plant
-    option3 = dil.assign_dilution(plants, cfg["dilution"]).set_axis(by.index)
-    assert by["DIL_CODE"].tolist() == option3["DIL_CODE"].tolist()
-    assert by["DIL_WATER"].tolist() == option3["DIL_WATER"].tolist()
-    assert by["DIL_LON"].tolist() == pytest.approx(option3["DIL_LON"].tolist(), nan_ok=True)
+    expected = dil.assign_dilution(plants, cfg["dilution"]).set_axis(by.index)
+    assert by["DIL_CODE"].tolist() == expected["DIL_CODE"].tolist()
+    assert by["DIL_WATER"].tolist() == expected["DIL_WATER"].tolist()
+    assert by["DIL_LON"].tolist() == pytest.approx(expected["DIL_LON"].tolist(), nan_ok=True)
     river = by["DIL_WATER"] == "river"
     assert river.any() and by.loc[river, "DIL_HYRIV_ID"].notna().all()
-    assert (by.loc[river, "DIL_HYRIV_ID"].astype(float) == option3.loc[river, "DIL_HYRIV_ID"]).all()
+    assert (by.loc[river, "DIL_HYRIV_ID"].astype(float) == expected.loc[river, "DIL_HYRIV_ID"]).all()
     assert (by.loc[river, "DIL_RIVER_DIS"] > 0).all()
     point = shapely.from_wkb(by.loc["DE1", "DIL_WKB"])
     assert (point.x, point.y) == (pytest.approx(by.loc["DE1", "DIL_LON"]), pytest.approx(by.loc["DE1", "DIL_LAT"]))

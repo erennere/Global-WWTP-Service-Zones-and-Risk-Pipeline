@@ -1,4 +1,4 @@
-"""The distance between Sukanya Randhawa's outfall and the real one by plant size, found correctly and incorrectly
+"""The distance between the dilution outfall and the real one by plant size, found correctly and incorrectly
 (wwtp.data_merge.outfall_area_check), on made-up plants."""
 
 import geopandas as gpd
@@ -36,7 +36,6 @@ def world(tmp_path):
     rx["paths"] = {**rx["paths"], "release_filepath": str(release)}
     cfg = load_config("outfall_area_check")
     cfg["paths"] = {**cfg["paths"], "validation_plants": str(plants_csv), "output_dir": str(tmp_path / "out")}
-    cfg["min_bin_plants"] = 1
     return cfg, load_config("discharge_dilution"), rx
 
 
@@ -46,12 +45,12 @@ def test_area_classes():
     assert labels.tolist() == ["none", "none", "<1,000", "1,000-5,000", ">=5,000"]
 
 
-def test_running_median_in_log_bins():
-    area = np.array([100, 120, 150, 1000, 1100, 1200, 50_000])
-    km = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
-    line = oa.running(area, km, {"bins_per_decade": 1, "min_bin_plants": 2})
-    assert line[:, 1].tolist() == [2.0, 5.0]  # 100-1,000 and 1,000-10,000; the bin of 50,000 holds one plant
-    assert line[:, 0] == pytest.approx([np.sqrt(100 * 1000), np.sqrt(1000 * 10_000)])
+def test_median_and_percentiles_in_bins_of_equal_plant_numbers():
+    area = np.array([5000, 100, 1200, 120, 1000, 150])
+    m = np.array([6.0, 1.0, 5.0, 2.0, 4.0, 3.0])
+    line = oa.running(area, m, 2)  # 100, 120, 150 | 1,000, 1,200, 5,000
+    assert line[:, 0].tolist() == [120, 1200] and line[:, 1].tolist() == [2.0, 5.0]
+    assert line[:, 2].tolist() == [1.5, 4.5] and line[:, 3].tolist() == [2.5, 5.5]
 
 
 @pytest.mark.real_atomic_output
@@ -64,7 +63,7 @@ def test_found_correctly_and_incorrectly_by_tank_area(tmp_path):
     assert by["tank_area_m2"].to_dict() == {10: 0.0, 11: 3000.0, 15: 500.0}
     assert by["area_class"].to_dict() == {10: "none", 11: "1,000-5,000", 15: "<1,000"}
     assert by["distance_km"].to_dict() == {10: 0.1, 11: 1.6, 15: 0.3}
-    assert by.loc[11, ["sukanya_lon", "real_lon", "relation"]].tolist() == [3.0, 1.0, "other river"]
+    assert by.loc[11, ["model_lon", "real_lon", "relation"]].tolist() == [3.0, 1.0, "other river"]
     table = summary.set_index(["found", "tank_area"])
     assert table.loc[("correctly", "all"), ["plants", "distance_km_median"]].tolist() == [2, pytest.approx(0.2)]
     assert table.loc[("correctly", "none"), "share_of_group"] == 0.5

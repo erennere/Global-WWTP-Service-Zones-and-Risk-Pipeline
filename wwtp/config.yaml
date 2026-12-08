@@ -973,10 +973,10 @@ release_export:
     'FIRST_HYRIV_ID', 'FIRST_RIVER_DIS', 'FIRST_LON', 'FIRST_LAT', 'FIRST_WKB',
     'LARGE_HYRIV_ID', 'LARGE_RIVER_DIS', 'LARGE_LON', 'LARGE_LAT', 'LARGE_WKB', 'LARGE_DIST_KM',
     'HW_HYRIV_ID', 'HW_RIVER_DIS',
-    # the outfall (wwtp/data_merge/outfall.py): reported first, where the wastewater goes, Sukanya Randhawa's outfall
-    # (option 3, DIL_*), the modelled and the reported effluent, the canal flag (Eren, 3 Dec 2026, after Hanh Nguyen's
+    # the outfall (wwtp/data_merge/outfall.py): reported first, where the wastewater goes, the dilution outfall
+    # (DIL_*), the modelled and the reported effluent, the canal flag (Eren, 3 Dec 2026, after Hanh Nguyen's
     # points). The river flow and dilution of WaterGAP 3 at 90 m (Q_*, UPA_KM2, DF_*) are out of the release (Eren,
-    # 8 Dec 2026); option 3 still uses them to place its outfall.
+    # 8 Dec 2026); the dilution rule still uses them to place its outfall.
     'OUT_SOURCE', 'OUT_ID', 'OUT_LON', 'OUT_LAT', 'OUT_DIST_KM', 'OUT_N_REPORTED', 'DEST_CODE', 'DEST_SOURCE',
     'DIL_CODE', 'DIL_WATER', 'DIL_HYRIV_ID', 'DIL_RIVER_DIS', 'DIL_LON', 'DIL_LAT', 'DIL_WKB', 'DIL_DIST_KM',
     'W_M3S', 'W_REPORTED_M3S', 'W_REPORTED_SRC', 'CANAL_FLAG', 'CANAL_TYPE', 'CANAL_M', 'CANAL_PLANT_M', 'epsg',
@@ -1379,7 +1379,7 @@ osm_canals:
 # - reported outfalls first: the outfall a plant reports (discharge_validation's sources: UWWTD, US ICIS-NPDES,
 #   Canada WSER) where one is linked to it, else the first river downhill (discharge); HYRIV_ID / RIVER_DIS name
 #   the reach of that outfall;
-# - Sukanya Randhawa's outfall (option 3, section discharge_dilution) for every plant, its own columns DIL_* (Eren,
+# - the dilution outfall (section discharge_dilution) for every plant, its own columns DIL_* (Eren,
 #   8 Dec 2026; the river flow and dilution of WaterGAP 3 at 90 m are no longer in the release);
 # - where the wastewater goes (DEST_CODE): reported (UWWTD water body type, on land its use) or modelled; codes
 #   for plants reported closed and for outfalls the model cannot resolve (no fitting river);
@@ -1425,22 +1425,22 @@ outfall:
   paths:
     data_dir: null
     # outfall_release's report: counts per outfall source, destination, canal flag, reported effluent source and
-    # option 3's code and water
+    # the dilution outfall's code and water
     report: '{data_dir}/release/outfall_release_report.csv'
     effluent_check: '{data_dir}/release/effluent_check.csv'
 
-# How far Sukanya Randhawa's outfall (option 3, release columns DIL_*) lies from the real one, by plant size (release
-# column total_area, the tank area: option 3's footprint), for the outfalls found correctly (on the real outfall's
+# How far the dilution outfall (release columns DIL_*) lies from the real one, by plant size (release
+# column total_area, the tank area: the dilution rule's footprint), for the outfalls found correctly (on the real outfall's
 # reach) and incorrectly (wwtp/data_merge/outfall_area_check.py, rule outfall_area_check after discharge_validation;
 # Eren, 8 Dec 2026). The plants of discharge_validation's plants.csv, this candidate.
 outfall_area_check:
   candidate: 'dilution'
   # Size classes of the summary (tank area, m²); a plant without detected tanks (0 or none) is a class of its own
   area_breaks_m2: [1000, 5000, 20000, 100000]
-  # Figure: running median and quartiles in log bins of the tank area, this many per decade, a bin with at least
-  # min_bin_plants plants
-  bins_per_decade: 4
-  min_bin_plants: 20
+  # Figure (linear axes, Eren 8 Dec 2026): median and 25th / 75th percentile in this many bins of the tank area with
+  # the same number of plants; the axes end at this quantile of the tank area and of the distances
+  size_bins: 10
+  axis_quantile: 0.99
   figure_dpi: 200
   paths:
     data_dir: null
@@ -2475,7 +2475,7 @@ workflow:
   # wastewater_join; the text overlay: 'annotation_overlay' = download_bing_annotate)
   # download_pop, and the plant list v3 ('work_list' = national_plants + make_work_list;
   # 'plants_v3' = make_plants_v3), 'discharge_release' (the discharge columns added to the existing
-  # release file) and 'outfall_release' (the outfall, reported first, its destination, Sukanya Randhawa's outfall,
+  # release file) and 'outfall_release' (the outfall, reported first, its destination, the dilution outfall,
   # effluent and canal flag added to it). A run takes their
   # outputs as they are and
   # never schedules them, unless they are listed here or named for one run:

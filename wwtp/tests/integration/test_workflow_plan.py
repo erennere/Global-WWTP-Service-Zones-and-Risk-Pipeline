@@ -373,7 +373,7 @@ def test_the_outfall_check_by_plant_size_runs_alone_after_the_validation(work):
     assert jobs == {"outfall_area_check"}
 
 
-def test_sukanyas_outfall_goes_into_the_release_alone(work):
+def test_the_dilution_outfall_goes_into_the_release_alone(work):
     """From the state of 4 Dec: outfall_release forced (its stamp is newer than its inputs) patches the release
     alone."""
     _cluster_on_4_dec(work)
