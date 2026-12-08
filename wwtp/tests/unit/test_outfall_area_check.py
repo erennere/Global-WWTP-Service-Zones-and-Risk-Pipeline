@@ -37,6 +37,7 @@ def world(tmp_path):
     rx["paths"] = {**rx["paths"], "release_filepath": str(release)}
     cfg = load_config("outfall_area_check")
     cfg["paths"] = {**cfg["paths"], "validation_plants": str(plants_csv), "output_dir": str(tmp_path / "out")}
+    cfg["scales"] = ["linear", "log"]  # both drawn
     return cfg, rx
 
 

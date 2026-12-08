@@ -19,11 +19,11 @@ Summary (``outfall_area_summary.csv``): per size, group (correctly, incorrectly,
 the plants, their share of the group, the median size and the distance (median, 25th and 75th percentile, 90th
 percentile).
 
-Figure (``outfall_area_check.png`` and ``.pdf``, linear axes), one row per size: the distance (m) against the size for
-the outfalls found correctly and incorrectly (plants without a size in a strip of their own), with the median and the
-25th and 75th percentile (the middle half of the plants) in ``size_bins`` bins of the size holding the same number of
-plants; then both medians. The axes end at the ``axis_quantile`` of the size and of each panel's distances; the plants
-beyond are counted in the panel.
+Figure (``outfall_area_check.png`` and ``.pdf``): one row per size and axis scale (``scales``: linear, log): the
+distance (m) against the size for the outfalls found correctly and incorrectly (plants without a size in a strip of
+their own), with the median and the 25th and 75th percentile (the middle half of the plants) in ``size_bins`` bins of
+the size holding the same number of plants; then both medians. Linear axes end at the ``axis_quantile`` of the size and
+of each panel's distances (the plants beyond are counted in the panel); log axes show every plant.
 """
 
 from __future__ import annotations
@@ -51,6 +51,8 @@ NONE = "none"
 # Figure colours (the dataviz reference palette, light mode): the two groups the first two categorical slots
 INK, INK_2, GRID = "#191919", "#666666", "#e5e5e5"
 COLOURS = {CORRECT: "#257de0", INCORRECT: "#f47230"}
+LINEAR, LOG = "linear", "log"
+MIN_M = 1.0  # a log axis starts at 1 m
 
 
 # --------------------------------------------------------------------------- #
@@ -149,19 +151,42 @@ def style(ax):
 
 
 def thousands(ax, axis):
-    getattr(ax, f"{axis}axis").set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    """Tick labels in full with thousands separators (1,000,000, not 1e+06); no labels on a log axis's minor ticks."""
+    which = getattr(ax, f"{axis}axis")
+    which.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}" if v >= 1 else f"{v:g}"))
+    which.set_minor_formatter(matplotlib.ticker.NullFormatter())
 
 
-def scatter_panel(fig, spec, plants, group, size, xmax, cfg, rng, letter):
-    """The distance against one size for one group: a strip for the plants without that size (where there are
-    such), the scatter with the median and the 25th and 75th percentiles per size bin; the axes end at
-    ``axis_quantile`` (the plants beyond them are counted in the panel)."""
+def limits(values, scale, cfg):
+    """Axis range of the finite ``values`` (above 0 on a log axis): linear from 0 to their ``axis_quantile``, log from
+    their smallest to their largest with a margin."""
+    values = np.asarray(values, float)
+    values = values[np.isfinite(values)]
+    if scale == LINEAR:
+        return 0.0, float(np.quantile(values, float(cfg["axis_quantile"])))
+    values = values[values > 0]
+    return float(values.min()) / 1.3, float(values.max()) * 1.3
+
+
+def axis(ax, which, scale, low, high):
+    """One axis: its scale, range (a linear one from 0 with a small margin) and thousands separators."""
+    getattr(ax, f"set_{which}scale")(scale)
+    getattr(ax, f"set_{which}lim")(low, high * (1.02 if scale == LINEAR else 1))
+    thousands(ax, which)
+
+
+def scatter_panel(fig, spec, plants, group, size, scale, cfg, rng, letter):
+    """The distance against one size for one group on ``scale`` axes: a strip for the plants without that size (where
+    there are such), the scatter with the median and the 25th and 75th percentiles per size bin. Linear axes end at
+    ``axis_quantile`` (the plants beyond them are counted in the panel); log axes show every plant (distances below
+    MIN_M at MIN_M)."""
     g = plants[plants["found"] == group]
-    x, m = g[size["column"]].to_numpy(float), g["distance_km"].to_numpy(float) * 1000
+    x, m = g[size["column"]].to_numpy(float), np.maximum(g["distance_km"].to_numpy(float) * 1000, MIN_M)
     has = x > 0
-    ymax = float(np.quantile(m, float(cfg["axis_quantile"])))
+    xlow, xhigh = limits(plants[size["column"]], scale, cfg)
+    ylow, yhigh = limits(m, scale, cfg)
     colour = COLOURS[group]
-    shown = m <= ymax
+    shown = (m <= yhigh) & (m >= ylow)
     if (~has).any():
         inner = spec.subgridspec(1, 2, width_ratios=[1, 7], wspace=0.04)
         strip, ax = fig.add_subplot(inner[0]), fig.add_subplot(inner[1])
@@ -180,59 +205,69 @@ def scatter_panel(fig, spec, plants, group, size, xmax, cfg, rng, letter):
         axes, first = (ax,), ax
     for a in axes:
         style(a)
-        a.set_ylim(0, ymax * 1.02)
-        thousands(a, "y")
-    first.set_ylabel("distance modelled to real outfall (m)", color=INK_2, fontsize=9.5)
-    inside = has & shown & (x <= xmax)
+        axis(a, "y", scale, ylow, yhigh)
+    log = " (log)" if scale == LOG else ""
+    first.set_ylabel(f"distance modelled to real outfall (m){log}", color=INK_2, fontsize=9.5)
+    inside = has & shown & (x >= xlow) & (x <= xhigh)
     ax.scatter(x[inside], m[inside], s=6, color=colour, alpha=0.35, linewidths=0)
     line = running(x[has], m[has], cfg["size_bins"])
-    keep = line[:, 0] <= xmax
+    keep = (line[:, 0] >= xlow) & (line[:, 0] <= xhigh)
     ax.plot(line[keep, 0], line[keep, 1], color=INK, linewidth=2, marker="o", markersize=4, label="median")
     ax.plot(line[keep, 0], line[keep, 2], color=INK, linewidth=1, linestyle=(0, (3, 2)),
             label="25th and 75th percentile: the middle half of the plants")  # fmt: skip
     ax.plot(line[keep, 0], line[keep, 3], color=INK, linewidth=1, linestyle=(0, (3, 2)))
-    ax.set_xlim(0, xmax)
-    thousands(ax, "x")
-    ax.set_xlabel(size["label"], color=INK_2, fontsize=9.5)
-    q25, q50, q75 = np.quantile(m, [0.25, 0.5, 0.75])
-    ax.set_title(f"{letter}  Found {group}: {len(g):,} plants\nmedian {q50:,.0f} m; middle half {q25:,.0f}-{q75:,.0f} m",
+    axis(ax, "x", scale, xlow, xhigh)
+    ax.set_xlabel(f"{size['label']}{log}", color=INK_2, fontsize=9.5)
+    q25, q50, q75 = np.quantile(g["distance_km"].to_numpy(float) * 1000, [0.25, 0.5, 0.75])
+    ax.set_title(f"{letter}  Found {group}, {scale} axes: {len(g):,} plants\n"
+                 f"median {q50:,.0f} m; middle half {q25:,.0f}-{q75:,.0f} m",
                  loc="left", fontsize=11.5, color=INK, pad=8)  # fmt: skip
-    beyond = int((~shown | (has & (x > xmax))).sum())
-    ax.text(0.99, 0.99, f"{beyond:,} plants beyond the axes, not shown", transform=ax.transAxes, ha="right", va="top",
-            fontsize=8.5, color=INK_2)  # fmt: skip
+    beyond = int((~shown | (has & ~((x >= xlow) & (x <= xhigh)))).sum())
+    note = f"{beyond:,} plants beyond the axes, not shown" if beyond else "every plant shown"
+    ax.text(0.99, 0.99, note, transform=ax.transAxes, ha="right", va="top", fontsize=8.5, color=INK_2)
     ax.legend(frameon=False, fontsize=8.5, labelcolor=INK, loc="upper left", bbox_to_anchor=(0, 0.94))
 
 
-def both_panel(fig, spec, plants, size, xmax, cfg, letter):
-    """Both groups' medians and middle halves against one size."""
+def both_panel(fig, spec, plants, size, scale, cfg, letter):
+    """Both groups' medians and middle halves against one size on ``scale`` axes."""
     ax = fig.add_subplot(spec)
     style(ax)
     column = size["column"]
+    xlow, xhigh = limits(plants[column], scale, cfg)
+    high = 0.0
     for group in (CORRECT, INCORRECT):
         g = plants[(plants["found"] == group) & (plants[column] > 0)]
-        line = running(g[column], g["distance_km"] * 1000, cfg["size_bins"])
-        line = line[line[:, 0] <= xmax]
+        line = running(g[column], np.maximum(g["distance_km"] * 1000, MIN_M), cfg["size_bins"])
+        line = line[(line[:, 0] >= xlow) & (line[:, 0] <= xhigh)]
+        if not len(line):
+            continue
         ax.fill_between(line[:, 0], line[:, 2], line[:, 3], color=COLOURS[group], alpha=0.12, linewidth=0)
         ax.plot(line[:, 0], line[:, 1], color=COLOURS[group], linewidth=2, marker="o", markersize=4,
                 label=f"found {group}")  # fmt: skip
-    ax.set_xlim(0, xmax)
-    ax.set_ylim(0, None)
-    thousands(ax, "x")
-    thousands(ax, "y")
-    ax.set_xlabel(size["label"], color=INK_2, fontsize=9.5)
-    ax.set_ylabel("distance (m): median, band 25th-75th percentile", color=INK_2, fontsize=9.5)
-    ax.set_title(f"{letter}  Both: median and middle half per size bin", loc="left", fontsize=11.5, color=INK, pad=8)
+        high = max(high, float(line[:, 3].max()))
+    axis(ax, "x", scale, xlow, xhigh)
+    if scale == LINEAR:
+        axis(ax, "y", scale, 0.0, high * 1.05 if high > 0 else 1.0)
+    else:
+        ax.set_yscale("log")
+        ax.yaxis.set_major_locator(matplotlib.ticker.LogLocator(base=10, subs=(1, 2, 5)))
+        thousands(ax, "y")
+    log = " (log)" if scale == LOG else ""
+    ax.set_xlabel(f"{size['label']}{log}", color=INK_2, fontsize=9.5)
+    ax.set_ylabel(f"distance (m){log}: median, band 25th-75th percentile", color=INK_2, fontsize=9.5)
+    ax.set_title(f"{letter}  Both, {scale} axes: median and middle half per size bin", loc="left", fontsize=11.5,
+                 color=INK, pad=8)  # fmt: skip
     ax.legend(frameon=False, fontsize=9, labelcolor=INK, loc="upper left")
 
 
 def figure(plants, unscored, cfg, path_png, path_pdf):
-    """One row of three panels per size (see the module)."""
+    """One row of three panels per size and axis scale (see the module)."""
     rng = np.random.default_rng(0)
-    sizes = cfg["sizes"]
+    rows = [(size, scale) for size in cfg["sizes"] for scale in cfg["scales"]]
     n_ok = int((plants["found"] == CORRECT).sum())
-    fig = plt.figure(figsize=(19, 1.4 + 6.2 * len(sizes)))
+    fig = plt.figure(figsize=(19, 1.6 + 6.2 * len(rows)))
     fig.patch.set_facecolor("white")
-    grid = fig.add_gridspec(len(sizes), 3, width_ratios=[1, 1, 0.85], wspace=0.16, hspace=0.42)
+    grid = fig.add_gridspec(len(rows), 3, width_ratios=[1, 1, 0.85], wspace=0.16, hspace=0.42)
     height = fig.get_figheight()
     fig.suptitle(f"Distance between the modelled and the real outfall, by plant size: found correctly {n_ok:,} of "
                  f"{len(plants):,} ({n_ok / len(plants):.0%}), incorrectly {len(plants) - n_ok:,}",
@@ -240,15 +275,16 @@ def figure(plants, unscored, cfg, path_png, path_pdf):
     fig.text(0.01, 1 - 0.62 / height, "Found correctly: on the real outfall's HydroRIVERS reach. Plants "
              "with a reported outfall more than 100 m from the plant, on a reach (UWWTD, US ICIS-NPDES); "
              f"{unscored:,} more have their real outfall\noff the rivers (sea, no reach within 1 km) and are left out. "
-             f"Median and percentiles in {int(cfg['size_bins'])} size bins of equal plant numbers; axes end at the "
-             f"{float(cfg['axis_quantile']):.0%} percentile.", fontsize=9, color=INK_2, linespacing=1.5, va="top")  # fmt: skip
+             f"Median and percentiles in {int(cfg['size_bins'])} size bins of equal plant numbers."
+             + (f" Linear axes end at the {float(cfg['axis_quantile']) * 100:g}th percentile."
+                if LINEAR in cfg["scales"] else "")
+             + (f" Log axes show every plant (distances under {MIN_M:g} m at {MIN_M:g} m)." if LOG in cfg["scales"]
+                else ""), fontsize=9, color=INK_2, linespacing=1.5, va="top")  # fmt: skip
     letters = iter(string.ascii_lowercase)
-    for row, size in enumerate(sizes):
-        x = plants[size["column"]].to_numpy(float)
-        xmax = float(np.quantile(x[x > 0], float(cfg["axis_quantile"])))
+    for row, (size, scale) in enumerate(rows):
         for k, group in enumerate((CORRECT, INCORRECT)):
-            scatter_panel(fig, grid[row, k], plants, group, size, xmax, cfg, rng, next(letters))
-        both_panel(fig, grid[row, 2], plants, size, xmax, cfg, next(letters))
+            scatter_panel(fig, grid[row, k], plants, group, size, scale, cfg, rng, next(letters))
+        both_panel(fig, grid[row, 2], plants, size, scale, cfg, next(letters))
     fig.subplots_adjust(left=0.05, right=0.985, top=1 - 1.75 / height, bottom=0.6 / height)
     for path in (path_png, path_pdf):
         with atomic_output(path) as tmp:

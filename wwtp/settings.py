@@ -618,6 +618,7 @@ class OutfallAreaCheck(Section):
 
     candidate: str
     sizes: list[OutfallSize] = Field(min_length=1)
+    scales: list[Literal["linear", "log"]] = Field(min_length=1)
     size_bins: PositiveInt
     axis_quantile: Annotated[float, Field(gt=0, le=1)]
     figure_dpi: PositiveInt
