@@ -43,7 +43,8 @@ ONE_TIME_STAGES = {
     "plants_v3": ("make_plants_v3",),
     # the discharge columns added to the existing release file, in place (no rerun of release_export)
     "discharge_release": ("discharge_release",),
-    # the river flow and dilution at the outfall added to the existing release file, in place
+    # the outfall (reported first), its destination, Sukanya Randhawa's outfall, effluent and canal flag added to the
+    # existing release file, in place
     "outfall_release": ("outfall_release",),
 }
 

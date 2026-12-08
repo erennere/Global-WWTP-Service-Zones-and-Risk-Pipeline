@@ -334,3 +334,63 @@ def test_the_flow_comparison_runs_alone_after_the_validation(work):
     result, jobs = _plan(work, "flow_comparison", "--rerun-triggers", "mtime")
     assert result.returncode == 0, result.stderr[-2000:]
     assert jobs == {"riveratlas", "flow_comparison"}
+
+
+def _cluster_on_4_dec(work):
+    """The cluster's state on 4 Dec 2026: the release patched by outfall_release (p103), then the Hydrography90m tiles'
+    local rule and the validation with all its outputs."""
+    import hashlib
+    import json
+    import time
+
+    rx = wf.config("release_export", wf.release_variant())
+    sources = wf.config("discharge_validation")["sources"]
+    truth = wf.stamp("discharge_truth_" + hashlib.sha1(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:8])
+    out = wf.config("discharge_validation")["paths"]["output_dir"]
+    for path in [wf.stamp("hydrosheds"), truth]:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+    os.utime(wf.config("river_flow")["paths"]["watergap3"])
+    for path in (wf.config("osm_canals")["paths"]["canals"], wf.config("osm_canals")["paths"]["canals_info"]):
+        os.utime(path)
+    time.sleep(1.1)
+    for path in [rx["paths"]["release_filepath"], wf.stamp("outfall_release")]:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+    time.sleep(1.1)
+    open(wf.stamp("hydrography90m"), "a").close()
+    time.sleep(1.1)
+    for name in ("summary", "plants", "sources", "flows", "canal_check", "destination_check"):
+        os.makedirs(out, exist_ok=True)
+        open(f"{out}/{name}.csv", "a").close()
+    return rx
+
+
+def test_the_outfall_check_by_plant_size_runs_alone_after_the_validation(work):
+    _cluster_on_4_dec(work)
+    result, jobs = _plan(work, "outfall_area_check", "--rerun-triggers", "mtime")
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert jobs == {"outfall_area_check"}
+
+
+def test_sukanyas_outfall_goes_into_the_release_alone(work):
+    """From the state of 4 Dec: outfall_release forced (its stamp is newer than its inputs) patches the release
+    alone."""
+    _cluster_on_4_dec(work)
+    result, jobs = _plan(work, "outfall_release", "--rerun-triggers", "mtime", "--forcerun", "outfall_release",
+                         "--config", "run_once=outfall_release")  # fmt: skip
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert jobs == {"outfall_release"}
+
+
+def test_after_the_patched_release_the_check_takes_the_validation_with_it(work):
+    """The release patched after the validation: the check by plant size takes the tiles' local rule and the
+    validation with it, not the export."""
+    import time
+
+    rx = _cluster_on_4_dec(work)
+    time.sleep(1.1)
+    os.utime(rx["paths"]["release_filepath"])
+    result, jobs = _plan(work, "outfall_area_check", "--rerun-triggers", "mtime")
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert jobs == {"hydrography90m", "discharge_validation", "outfall_area_check"}

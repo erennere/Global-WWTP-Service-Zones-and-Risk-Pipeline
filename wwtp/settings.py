@@ -598,6 +598,26 @@ class FlowComparison(Section):
         return self
 
 
+class OutfallAreaCheck(Section):
+    """Sukanya Randhawa's outfall against the real ones by plant size (wwtp/data_merge/outfall_area_check.py)."""
+
+    candidate: str
+    area_breaks_m2: list[PositiveFloat] = Field(min_length=1)
+    bins_per_decade: PositiveInt
+    min_bin_plants: PositiveInt
+    figure_dpi: PositiveInt
+    paths: Paths
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        if self.area_breaks_m2 != sorted(set(self.area_breaks_m2)):
+            raise ValueError("area_breaks_m2 must be ascending, without repeats")
+        missing = {"validation_plants", "output_dir"} - set(self.paths)
+        if missing:
+            raise ValueError(f"paths needs {sorted(missing)}")
+        return self
+
+
 class UwwtdCall(Strict):
     """One UWWTD data call: its zip (a file of the sources) and the discharge-point and plant tables in it."""
 
@@ -676,7 +696,6 @@ class Outfall(Section):
     land_kinds: list[str]
     reported_destinations: dict[str, str] = Field(min_length=1)
     land_uses: dict[str, str]
-    flow_destinations: list[str] = Field(min_length=1)
     uwwtd_closed_states: list[str]
     hydrowaste_closed_status: list[str]
     hydrowaste_link_km: PositiveFloat
@@ -1362,6 +1381,7 @@ SECTIONS: dict[str, type[Section]] = {
     "discharge_dilution": DischargeDilution,
     "river_flow": RiverFlow,
     "flow_comparison": FlowComparison,
+    "outfall_area_check": OutfallAreaCheck,
     "discharge_validation": DischargeValidation,
     "osm_canals": OsmCanals,
     "outfall": Outfall,

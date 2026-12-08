@@ -1,5 +1,5 @@
-"""The plant's outfall in the release (wwtp.data_merge.outfall): reported first, destination, canal flag, reported
-effluent; on the made-up world of test_discharge (creek plants drain into tributary T, reach 5, which joins the main
+"""The plant's outfall in the release (wwtp.data_merge.outfall): reported first, destination, Sukanya Randhawa's
+outfall (option 3), canal flag, effluent; on the made-up world of test_discharge (creek plants drain into tributary T, reach 5, which joins the main
 river M, reach 2) with the real outfalls of test_discharge_validation."""
 
 import os
@@ -10,10 +10,13 @@ import numpy as np
 import pandas as pd
 import pyogrio
 import pytest
+import shapely
+from pyproj import Geod
 from shapely.geometry import LineString, Point
 
 from wwtp import release_export as rx_module
 from wwtp.data_merge import discharge as dis
+from wwtp.data_merge import discharge_dilution as dil
 from wwtp.data_merge import outfall as of
 from wwtp.starter import load_config
 
@@ -22,6 +25,7 @@ from .test_discharge_validation import canals
 from .test_discharge_validation import setup as validation_setup
 
 pytestmark = pytest.mark.unit
+GEOD = Geod(ellps="WGS84")
 PEOPLE = 5000.0
 RATE = 200.0  # L per person and day: HydroWASTE's estimated plants in Germany
 # (name, cell, ISO_2, uwwCode, SOURCE_DS, SOURCE_ID, HW_WASTE_ID)
@@ -90,15 +94,28 @@ def test_reported_outfalls_first_with_their_destination_canal_and_effluent(tmp_p
     assert (by.loc["DE1", "OUT_SOURCE"], by.loc["DE1", "OUT_ID"], by.loc["DE1", "HYRIV_ID"]) == ("UWWTD", "o1", 5)
     assert (by.loc["DE1", "DEST_CODE"], by.loc["DE1", "DEST_SOURCE"]) == ("river", "reported")
     assert by.loc["DE1", "OUT_DIST_KM"] == pytest.approx(0.89, abs=0.03) and by.loc["DE1", "OUT_N_REPORTED"] == 1
-    # DE4: downhill reaches T, but the plant reports M: reported first, the flow read on M
+    # DE4: downhill reaches T, but the plant reports M: reported first
     assert discharge.loc[1, "FIRST_HYRIV_ID"] == 5
     assert by.loc["DE4", "HYRIV_ID"] == 2 and by.loc["DE4", "RIVER_DIS"] == 50.0
-    assert by.loc["DE4", "Q_WG22"] > 10 > 1 > by.loc["DE1", "Q_WG22"] > 0  # M against T (HydroRIVERS here)
-    assert by.loc["DE4", "Q_SOURCE"] == "hydrorivers" and pd.isna(by.loc["DE4", "Q_MEAN"])  # not WaterGAP 3's
     w = PEOPLE * RATE / 1000 / 86400
-    assert by.loc["DE4", "W_M3S"] == pytest.approx(w) and by.loc["DE4", "DF_WG22"] == pytest.approx(
-        (by.loc["DE4", "Q_WG22"] + w) / w
-    )
+    assert by.loc["DE4", "W_M3S"] == pytest.approx(w)
+    # Sukanya's outfall (option 3) for every plant, next to the outfall: what option 3 itself gives, with its point
+    # as WKB, its reach's discharge and its distance from the plant
+    option3 = dil.assign_dilution(plants, cfg["dilution"]).set_axis(by.index)
+    assert by["DIL_CODE"].tolist() == option3["DIL_CODE"].tolist()
+    assert by["DIL_WATER"].tolist() == option3["DIL_WATER"].tolist()
+    assert by["DIL_LON"].tolist() == pytest.approx(option3["DIL_LON"].tolist(), nan_ok=True)
+    river = by["DIL_WATER"] == "river"
+    assert river.any() and by.loc[river, "DIL_HYRIV_ID"].notna().all()
+    assert (by.loc[river, "DIL_HYRIV_ID"].astype(float) == option3.loc[river, "DIL_HYRIV_ID"]).all()
+    assert (by.loc[river, "DIL_RIVER_DIS"] > 0).all()
+    point = shapely.from_wkb(by.loc["DE1", "DIL_WKB"])
+    assert (point.x, point.y) == (pytest.approx(by.loc["DE1", "DIL_LON"]), pytest.approx(by.loc["DE1", "DIL_LAT"]))
+    plant = plants.geometry.iloc[0]
+    km = GEOD.inv(plant.x, plant.y, by.loc["DE1", "DIL_LON"], by.loc["DE1", "DIL_LAT"])[2] / 1000
+    assert by.loc["DE1", "DIL_DIST_KM"] == pytest.approx(km, abs=0.001)
+    assert by["W_M3S"].tolist() == pytest.approx([w] * len(by))
+    assert not {"Q_MEAN", "DF_WG22", "UPA_KM2"} & set(out.columns)  # the river flow is out of the release
     # DE3 reports freshwater at the plant itself: the modelled outfall (M), the reported destination
     assert (by.loc["DE3", "OUT_SOURCE"], by.loc["DE3", "HYRIV_ID"], by.loc["DE3", "DEST_CODE"]) == (
         "modelled",
@@ -106,9 +123,9 @@ def test_reported_outfalls_first_with_their_destination_canal_and_effluent(tmp_p
         "river",
     )
     assert by.loc["DE3", "DEST_SOURCE"] == "reported" and by.loc["DE3", "OUT_N_REPORTED"] == 0
-    # DE5: on land, for irrigation: no river, no flow, no dilution
+    # DE5: on land, for irrigation: no river
     assert (by.loc["DE5", "OUT_SOURCE"], by.loc["DE5", "DEST_CODE"]) == ("UWWTD", "irrigation")
-    assert pd.isna(by.loc["DE5", "HYRIV_ID"]) and by.loc[["DE5"], ["Q_WG22", "DF_WG22"]].isna().all(axis=None)
+    assert pd.isna(by.loc["DE5", "HYRIV_ID"])
     # DE6 reported inactive, the US plant decommissioned in HydroWASTE: closed, whatever their outfall
     assert by.loc["DE6", "DEST_CODE"] == "closed" and by.loc["DE6", "OUT_SOURCE"] == "modelled"
     assert (by.loc["US", "DEST_CODE"], by.loc["US", "OUT_SOURCE"], by.loc["US", "OUT_ID"]) == (
@@ -116,7 +133,7 @@ def test_reported_outfalls_first_with_their_destination_canal_and_effluent(tmp_p
         "US_NPDES",
         "US0000001/001",
     )
-    assert pd.isna(by.loc["US", "DF_WG22"]) and pd.isna(by.loc["DE6", "DF_WG22"]) and by.loc["DE6", "W_M3S"] > 0
+    assert by.loc["DE6", "W_M3S"] > 0
     # Canada: its point of entry (no type) lies on T, 60 m from the canal's end: river, on a canal
     assert (by.loc["CA", "OUT_SOURCE"], by.loc["CA", "DEST_CODE"], by.loc["CA", "HYRIV_ID"]) == ("CA_WSER", "river", 5)
     assert by.loc["CA", "CANAL_FLAG"] and by.loc["CA", "CANAL_TYPE"] == "canal"
@@ -217,8 +234,10 @@ def test_the_release_file_gets_the_outfall_columns_in_place(tmp_path):
         ]
         assert p["CANAL_FLAG"].tolist() == [False, False, False, False, False, True, True, False]
     report = pd.read_csv(tmp_path / "report.csv")
-    assert {"OUT_SOURCE", "DEST_CODE", "CANAL_FLAG", "CANAL_TYPE", "W_REPORTED_SRC", "Q_SOURCE", "Q_GRID",
-            "share below 5", "share below 10"} == set(report["column"])  # fmt: skip
+    assert {"OUT_SOURCE", "DEST_CODE", "CANAL_FLAG", "CANAL_TYPE", "W_REPORTED_SRC", "DIL_CODE",
+            "DIL_WATER"} == set(report["column"])  # fmt: skip
+    assert report[report["column"] == "DIL_CODE"]["plants"].sum() == len(plants)
+    assert p["DIL_CODE"].notna().all() and p["DIL_WKB"].tolist() == a["DIL_WKB"].tolist()
     counts = report[report["column"] == "OUT_SOURCE"].set_index("value")["plants"]
     assert counts.to_dict() == {"UWWTD": 3, "modelled": 3, "CA_WSER": 1, "US_NPDES": 1}
     assert (tmp_path / "effluent.csv").exists()

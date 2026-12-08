@@ -354,37 +354,3 @@ def test_where_hydrosheds_lacks_the_accumulation_the_tiles_take_over(tmp_path):
     land = rf.cell_areas(NORTH, dis.RES_3S, N3).sum() * N3  # every cell drains to the mouth
     assert mouth["grid"].tolist() == ["hydrography90m"] and mouth["upa"].tolist() == pytest.approx([land], rel=1e-4)
     assert mouth["q"].tolist() == pytest.approx([0.2], rel=1e-4)
-
-
-def test_the_release_columns_are_read_at_the_outfall(tmp_path):
-    months = 0.2 * (1 + 0.5 * np.sin(np.linspace(0, 2 * np.pi, 12, endpoint=False)))
-    (tmp_path / "wg3").mkdir()
-    (tmp_path / "hr").mkdir()
-    cfg = setup(tmp_path / "wg3", land=False, flow_source="watergap3")
-    watergap3_file(cfg["river_flow"]["paths"]["watergap3"], months)
-    pts = plants((20, 25, 10_800, 5, 0), (10, 2, 500, 5, 0), (30, 30, 500, 5, 0))
-    # the outfalls: on M (reach 2) for the first, on T (reach 5) for the second, the sea for the third
-    lon, lat = [lon3(42), lon3(17), np.nan], [lat3(20), lat3(10), np.nan]
-    reach, river = [2.0, 5.0, np.nan], [True, True, False]
-    out = dil.release_columns(pts, lon, lat, reach, river, cfg)
-    assert list(out.columns) == dil.RELEASE_COLUMNS and out.index.equals(pts.index)
-    row = out.iloc[0]
-    assert (row["Q_SOURCE"], row["Q_GRID"]) == ("watergap3", "3s")
-    assert row["UPA_KM2"] > 1000 and out.iloc[1]["UPA_KM2"] < 100  # on M, and on the creek T: not moved to M
-    q = row[dil.RELEASE_MONTHS].to_numpy(float)
-    assert row["Q_MEAN"] == pytest.approx(q.mean(), rel=1e-5) and row["Q_LOW"] == pytest.approx(q.min(), rel=1e-5)
-    assert row["Q_LOW_MONTH"] == int(np.argmin(months)) + 1  # the river's driest month is WaterGAP 3's
-    w = row["W_M3S"]
-    assert row["DF_MEAN"] == pytest.approx((row["Q_MEAN"] + w) / w) and row["DF_LOW"] < row["DF_MEAN"]
-    assert row["Q_WG22"] == pytest.approx(0.01 * row["UPA_KM2"], rel=1e-4)  # HydroRIVERS: 0.01 m³/s per km²
-    assert row["DF_WG22"] == pytest.approx((row["Q_WG22"] + w) / w)
-    sea = out.iloc[2]
-    assert pd.isna(sea["Q_SOURCE"]) and sea[["Q_MEAN", "Q_WG22", "DF_MEAN", "DF_WG22"]].isna().all()
-    assert sea["W_M3S"] > 0  # the effluent is known for every plant
-    # the same outfalls where the flow is not WaterGAP 3's (outside its area): its values NaN, the rest there
-    cfg = setup(tmp_path / "hr", land=False, flow_source="hydrorivers")
-    row = dil.release_columns(pts, lon, lat, reach, river, cfg).iloc[0]
-    assert row["Q_SOURCE"] == "hydrorivers"
-    for column in ["Q_MEAN", "Q_LOW", *dil.RELEASE_MONTHS, "DF_MEAN", "DF_LOW"]:
-        assert pd.isna(row[column]), column
-    assert pd.isna(row["Q_LOW_MONTH"]) and row["Q_WG22"] > 0 and row["DF_WG22"] > 1

@@ -25,23 +25,26 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
     snakemake release_export    a population layer in the release format of HeiGIT_WWTP_LVL9_BFK0_8_LOG_MULT.gpkg
                                 (data/release/; which variant: section release_export, e.g. its size_measure),
                                 with where each plant's wastewater reaches a river or the sea (section discharge)
-                                and its outfall: reported first, destination, river flow and dilution there,
-                                reported effluent, canal flag (section outfall)
+                                and its outfall: reported first, destination, Sukanya Randhawa's outfall
+                                (option 3), effluent, canal flag (section outfall)
     snakemake hydrosheds discharge_release --config run_once=discharge_release
                                 those discharge columns added to the existing release file, in place (no
                                 rerun); the HydroSHEDS rasters are downloaded first (once)
     snakemake osm_canals outfall_release --config run_once=outfall_release
                                 each plant's outfall (reported first, else the first river downhill), where the
-                                wastewater goes, the river flow there (WaterGAP 3: mean, driest month, 12 months,
-                                NaN outside it; WaterGAP 2.2), the dilution, the reported effluent and the canal
-                                flag added to the existing release file, in place (OSM canals downloaded first,
-                                once); data/release/outfall_release_report.csv, effluent_check.csv
+                                wastewater goes, Sukanya Randhawa's outfall (option 3, DIL_*), the modelled and
+                                reported effluent and the canal flag added to the existing release file, in place
+                                (OSM canals downloaded first, once); data/release/outfall_release_report.csv,
+                                effluent_check.csv
     snakemake discharge_validation  the release's discharge locations against real outfalls (UWWTD discharge
                                 points, Canada WSER, US ICIS-NPDES; downloaded first on the login node, once),
                                 again whenever the release changes: data/release/discharge_validation/
                                 summary.csv, sources.csv (which truth files were used, which were not there),
                                 canal_check.csv (the canal flag against real outfalls on canals),
                                 destination_check.csv (reported against modelled destination)
+    snakemake outfall_area_check    the distance between Sukanya Randhawa's outfall (option 3) and the real one by
+                                plant size (tank area), found correctly and incorrectly (after
+                                discharge_validation): data/release/discharge_validation/outfall_area_*
     snakemake national_data     downloads the validation references and national plant registers (on
                                 the login node) and describes them, with every register plant's distance
                                 to ours (data/validation_data/national_data/register_plants.gpkg, results.zip)
@@ -52,7 +55,8 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
     snakemake plants_v3 --config run_once=plants_v3
                                 the plant list v3 (data/all_annotated_v3.gpkg): v2 with the work list and
                                 the results of the new images; then set correct_locations_w_OSM.version to '3'
-    snakemake all               analysis + figures + sweep + the release with its discharge validation
+    snakemake all               analysis + figures + sweep + the release with its discharge validation and
+                                the outfall check by tank area
     snakemake fig1              Figure 1 from its prepared inputs (see workflow/rules/fig1.smk)
     snakemake annotations --config run_once=annotations    grids, OSM context, annotated images, merged labels
     snakemake annotation_context --config run_once=annotation_context
@@ -139,18 +143,19 @@ TARGETS = {
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
-    "outfall_release": "outfall (reported first), destination, flow, dilution, reported effluent, canal flag added to the existing release file: `... osm_canals outfall_release --config run_once=outfall_release`",
+    "outfall_release": "outfall (reported first), destination, Sukanya's outfall (option 3), effluent, canal flag added to the existing release file: `... osm_canals outfall_release --config run_once=outfall_release`",
     "osm_canals": "OpenStreetMap canals and drains of the planet (osmium; once), for the outfall's canal flag",
     "discharge_truth": "real outfalls (UWWTD, Canada, US) downloaded (login node), for discharge_validation",
     "hydrography90m": "3 arc-second tiles north of 60°N around the release's plants there (login node), for option 3",
     "riveratlas": "RiverATLAS downloaded (login node), for flow_comparison",
     "flow_comparison": "WaterGAP 2.2 (HydroRIVERS / RiverATLAS) against WaterGAP 3 on every river, after discharge_validation",
     "discharge_validation": "the release's discharge locations against real outfalls (UWWTD, Canada, US)",
+    "outfall_area_check": "distance Sukanya's outfall (option 3) to the real one by plant size, found correctly / incorrectly, after discharge_validation",
     "fill_missing_population": "population for the rows of the existing population layers that have none (no raster before), in place",
     "national_data": "reference data downloaded (login node), national registers described",
     "work_list": "national plants + plants that need a new image: `snakemake work_list --config run_once=work_list`",
     "plants_v3": "plant list v3 from v2, the work list and the new images: `... plants_v3 --config run_once=plants_v3`",
-    "all": "analysis + figures + sweep + the release with its discharge validation",
+    "all": "analysis + figures + sweep + the release with its discharge validation and the outfall check by tank area",
     "fig1": "Figure 1 from its prepared inputs",
     "fig1_non_served_release": "non-served urban areas of release_export's variant, as the points Figure 1 c reads (CSV to send back)",
     "create_rasters_check": "create_rasters on a few countries (create_rasters.check_countries) of release_export's variant: timings, totals",
@@ -471,8 +476,8 @@ rule osm_canals:
 rule release_export:
     """The population layer of release_export's variant in the release format (two layers, columns in order), with
     the discharge columns (section discharge) and the outfall (section outfall: reported first from the real
-    outfalls of discharge_truth; destination, river flow and dilution with WaterGAP 3, reported effluent, canal flag
-    from osm_canals). The Hydrography90m tiles are not an input (they are chosen from the release's plants): the
+    outfalls of discharge_truth; destination, Sukanya Randhawa's outfall (option 3, placed with WaterGAP 3's flows),
+    effluent, canal flag from osm_canals). The Hydrography90m tiles are not an input (they are chosen from the release's plants): the
     ones of an earlier release are read when there. Nor are the canals: their first download would make the
     existing release again (and everything after it) before outfall_release patches it; release_export stops when
     they are not there (`snakemake osm_canals` first)."""
@@ -503,8 +508,8 @@ if "discharge_release" in ONCE:
 if "outfall_release" in ONCE:
     rule outfall_release:
         """Each plant's outfall (reported first, else the first river downhill of the file's discharge columns),
-        where the wastewater goes, the river flow (WaterGAP 3 at 90 m, WaterGAP 2.2) and dilution there, the
-        reported effluent and the canal flag, added to the existing release file, in place (`--config
+        where the wastewater goes, Sukanya Randhawa's outfall (option 3, placed with WaterGAP 3's flows), the effluent
+        and the canal flag, added to the existing release file, in place (`--config
         run_once=outfall_release`; after discharge_release when those change). The release file is not an input
         (as discharge_release)."""
         input: wf.stamp("hydrosheds"), DIS["rivers"], TRUTH_STAMP, WATERGAP3, wf.stamp("hydrography90m"), CANALS
@@ -530,6 +535,23 @@ rule discharge_validation:
     log: wf.log("discharge_validation")
     threads: threads("discharge_validation")
     resources: **res("discharge_validation")
+    shell: STAGE
+
+
+# The distance between Sukanya Randhawa's outfall (option 3) and the real one by plant size (tank area), found
+# correctly (on the real outfall's reach) and incorrectly: tables and a figure next to the validation's.
+OA = wf.config("outfall_area_check")["paths"]
+OA_OUT = [f"{OA['output_dir']}/{name}" for name in ("outfall_area_plants.csv", "outfall_area_summary.csv",
+                                                    "outfall_area_check.png", "outfall_area_check.pdf")]
+rule outfall_area_check:
+    """The distance between Sukanya's outfall and the real one by plant size, found correctly and incorrectly (from
+    discharge_validation's plants.csv and the release's total_area)."""
+    input: OA["validation_plants"], RX["paths"]["release_filepath"]
+    output: OA_OUT
+    params: module="data_merge.outfall_area_check", cli=[]
+    log: wf.log("outfall_area_check")
+    threads: threads("outfall_area_check")
+    resources: **res("outfall_area_check")
     shell: STAGE
 
 
@@ -936,7 +958,8 @@ rule figures:
 
 
 rule all:
-    input: rules.analysis.input, rules.figures.input, rules.sweep.input, rules.discharge_validation.output
+    input: rules.analysis.input, rules.figures.input, rules.sweep.input, rules.discharge_validation.output,
+           rules.outfall_area_check.output
 
 
 # --------------------------------------------------------------------------- #

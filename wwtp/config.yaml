@@ -965,11 +965,7 @@ release_export:
   # not computed. SOURCE_ID is new (v3); the rest as in the first release. The discharge columns (HYRIV_ID to
   # LARGE_DIST_KM) are computed for every plant (section discharge, wwtp/data_merge/discharge.py; Eren, 30 Nov
   # 2026), the two discharge points also as WKB (hex text); HydroWASTE's own HYRIV_ID and RIVER_DIS are
-  # HW_HYRIV_ID and HW_RIVER_DIS (renames). Q_MEAN to DF_WG22: the river flow at the outfall, the first river
-  # downhill (FIRST_*; placed without any flow, Eren 3 Dec 2026): WaterGAP 3 at 90 m, 2015-2024 (mean, driest month,
-  # which month, the 12 months; NaN where the flow is not WaterGAP 3's, i.e. outside Europe so far), WaterGAP 2.2
-  # on the same cell (HydroRIVERS), the effluent and the dilution factors (section discharge_dilution,
-  # release_columns)
+  # HW_HYRIV_ID and HW_RIVER_DIS (renames).
   columns: [
     'WASTE_ID', 'WKT_WWTP', 'ISO_2', 'HYBAS_ID', 'HW_WASTE_ID', 'SOURCE', 'ORG_ID', 'WWTP_NAME', 'COUNTRY',
     'CNTRY_ISO', 'QUAL_LOC', 'STATUS', 'POP_SERVED', 'QUAL_POP', 'LEVEL',
@@ -977,12 +973,13 @@ release_export:
     'FIRST_HYRIV_ID', 'FIRST_RIVER_DIS', 'FIRST_LON', 'FIRST_LAT', 'FIRST_WKB',
     'LARGE_HYRIV_ID', 'LARGE_RIVER_DIS', 'LARGE_LON', 'LARGE_LAT', 'LARGE_WKB', 'LARGE_DIST_KM',
     'HW_HYRIV_ID', 'HW_RIVER_DIS',
-    # the outfall (wwtp/data_merge/outfall.py): reported first, where the wastewater goes, flow and dilution there,
-    # the reported effluent, the canal flag (Eren, 3 Dec 2026, after Hanh Nguyen's points)
+    # the outfall (wwtp/data_merge/outfall.py): reported first, where the wastewater goes, Sukanya Randhawa's outfall
+    # (option 3, DIL_*), the modelled and the reported effluent, the canal flag (Eren, 3 Dec 2026, after Hanh Nguyen's
+    # points). The river flow and dilution of WaterGAP 3 at 90 m (Q_*, UPA_KM2, DF_*) are out of the release (Eren,
+    # 8 Dec 2026); option 3 still uses them to place its outfall.
     'OUT_SOURCE', 'OUT_ID', 'OUT_LON', 'OUT_LAT', 'OUT_DIST_KM', 'OUT_N_REPORTED', 'DEST_CODE', 'DEST_SOURCE',
-    'Q_MEAN', 'Q_LOW', 'Q_LOW_MONTH', 'Q_M01', 'Q_M02', 'Q_M03', 'Q_M04', 'Q_M05', 'Q_M06', 'Q_M07', 'Q_M08',
-    'Q_M09', 'Q_M10', 'Q_M11', 'Q_M12', 'Q_SOURCE', 'Q_GRID', 'UPA_KM2', 'Q_WG22', 'W_M3S', 'W_REPORTED_M3S',
-    'W_REPORTED_SRC', 'DF_MEAN', 'DF_LOW', 'DF_WG22', 'CANAL_FLAG', 'CANAL_TYPE', 'CANAL_M', 'CANAL_PLANT_M', 'epsg',
+    'DIL_CODE', 'DIL_WATER', 'DIL_HYRIV_ID', 'DIL_RIVER_DIS', 'DIL_LON', 'DIL_LAT', 'DIL_WKB', 'DIL_DIST_KM',
+    'W_M3S', 'W_REPORTED_M3S', 'W_REPORTED_SRC', 'CANAL_FLAG', 'CANAL_TYPE', 'CANAL_M', 'CANAL_PLANT_M', 'epsg',
     'uwwState', 'repCode', 'aggCode', 'uwwCode', 'uwwName', 'uwwCapacity', 'uwwPrimaryTreatment',
     'uwwSecondaryTreatment', 'uwwOtherTreatment', 'num_detection_circle', 'num_detection_rect', 'num_detections',
     'diameters', 'round_area', 'rect_area', 'total_area', 'basin_area', 'weights', 'buffer_length',
@@ -1096,8 +1093,9 @@ discharge:
 
 # Option 3 of the discharge location (Sukanya Randhawa, 1 Dec 2026; wwtp/data_merge/discharge_dilution.py): the
 # outfall where the river is large enough to dilute the plant's effluent at least df_min times, within a path
-# cap by plant size. Compared with the other options by discharge_validation (candidate 'dilution'); not in the
-# release. Starting values of the proposal, to be tuned on UWWTD.
+# cap by plant size. Compared with the other options by discharge_validation (candidate 'dilution'); its outfall is
+# in the release as DIL_* (section outfall; Eren, 8 Dec 2026), its flows and dilution are not. Starting values of the
+# proposal, to be tuned on UWWTD.
 discharge_dilution:
   # The plant's size in people (release column: the people in its service area) and its type (category_number
   # of the image-to-text model: 4 heavy industry; 2 industrial, 1 agricultural; the rest municipal)
@@ -1380,7 +1378,9 @@ osm_canals:
 # release_export for every new release). Hanh Nguyen's points (3 Dec 2026; Eren: build them):
 # - reported outfalls first: the outfall a plant reports (discharge_validation's sources: UWWTD, US ICIS-NPDES,
 #   Canada WSER) where one is linked to it, else the first river downhill (discharge); HYRIV_ID / RIVER_DIS name
-#   the reach of that outfall, and the river flow and dilution (discharge_dilution) are read there;
+#   the reach of that outfall;
+# - Sukanya Randhawa's outfall (option 3, section discharge_dilution) for every plant, its own columns DIL_* (Eren,
+#   8 Dec 2026; the river flow and dilution of WaterGAP 3 at 90 m are no longer in the release);
 # - where the wastewater goes (DEST_CODE): reported (UWWTD water body type, on land its use) or modelled; codes
 #   for plants reported closed and for outfalls the model cannot resolve (no fitting river);
 # - a flag for outfalls on or next to a canal or drain (osm_canals);
@@ -1395,9 +1395,6 @@ outfall:
   # where downhill reaches the sea, else river (a stream too small for HydroRIVERS)
   reported_destinations: {FW: 'river', ES: 'estuary', CW: 'sea', LF: 'land', LC: 'land'}
   land_uses: {IR: 'irrigation', IN: 'infiltration'}
-  # The river flow and dilution are read at outfalls of these codes (none at the sea, on land, in a sink, for a
-  # closed plant or an unresolved outfall)
-  flow_destinations: ['river', 'estuary']
   # Plants reported closed (DEST_CODE closed: their wastewater goes elsewhere): UWWTD uwwState (0 inactive, 2
   # temporarily inactive; the first call that has the plant), HydroWASTE STATUS
   uwwtd_closed_states: ['0', '2']
@@ -1427,10 +1424,28 @@ outfall:
   effluent_size_breaks: [2000, 10000, 100000]
   paths:
     data_dir: null
-    # outfall_release's report: counts per outfall source, destination, canal flag, flow source and grid; per
-    # country the shares of plants with a dilution factor below 5 and 10
+    # outfall_release's report: counts per outfall source, destination, canal flag, reported effluent source and
+    # option 3's code and water
     report: '{data_dir}/release/outfall_release_report.csv'
     effluent_check: '{data_dir}/release/effluent_check.csv'
+
+# How far Sukanya Randhawa's outfall (option 3, release columns DIL_*) lies from the real one, by plant size (release
+# column total_area, the tank area: option 3's footprint), for the outfalls found correctly (on the real outfall's
+# reach) and incorrectly (wwtp/data_merge/outfall_area_check.py, rule outfall_area_check after discharge_validation;
+# Eren, 8 Dec 2026). The plants of discharge_validation's plants.csv, this candidate.
+outfall_area_check:
+  candidate: 'dilution'
+  # Size classes of the summary (tank area, m²); a plant without detected tanks (0 or none) is a class of its own
+  area_breaks_m2: [1000, 5000, 20000, 100000]
+  # Figure: running median and quartiles in log bins of the tank area, this many per decade, a bin with at least
+  # min_bin_plants plants
+  bins_per_decade: 4
+  min_bin_plants: 20
+  figure_dpi: 200
+  paths:
+    data_dir: null
+    validation_plants: '{data_dir}/release/discharge_validation/plants.csv'
+    output_dir: '{data_dir}/release/discharge_validation'
 
 create_rasters:
   level: null
@@ -2460,8 +2475,8 @@ workflow:
   # wastewater_join; the text overlay: 'annotation_overlay' = download_bing_annotate)
   # download_pop, and the plant list v3 ('work_list' = national_plants + make_work_list;
   # 'plants_v3' = make_plants_v3), 'discharge_release' (the discharge columns added to the existing
-  # release file) and 'outfall_release' (the outfall, reported first, its destination, canal flag, flow and
-  # dilution added to it). A run takes their
+  # release file) and 'outfall_release' (the outfall, reported first, its destination, Sukanya Randhawa's outfall,
+  # effluent and canal flag added to it). A run takes their
   # outputs as they are and
   # never schedules them, unless they are listed here or named for one run:
   #   snakemake analysis --config run_once=annotations,download_pop   (targets before --config)
@@ -2492,6 +2507,7 @@ workflow:
     outfall_release: {threads: 16, mem_mb: 131072, runtime: 480}
     discharge_validation: {threads: 16, mem_mb: 65536, runtime: 480}
     flow_comparison: {threads: 32, mem_mb: 131072, runtime: 720}
+    outfall_area_check: {threads: 2, mem_mb: 16384, runtime: 60}
     create_rasters: {threads: 16, mem_mb: 196608, runtime: 2880}
     find_unserved_pop: {threads: 8, mem_mb: 131072, runtime: 2880}  # whole islands as WKT (India alone: 0.56 GB)
     assign_rivers_to_basin: {threads: 16, mem_mb: 65536, runtime: 2880}

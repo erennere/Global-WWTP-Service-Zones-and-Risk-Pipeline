@@ -233,7 +233,9 @@ def test_the_release_file_gets_the_columns_in_place_once(tmp_path):
     rx = load_config("release_export")
     path = tmp_path / "release.gpkg"
     rx["paths"] = {**rx["paths"], "release_filepath": str(path)}
-    from wwtp.data_merge.discharge_dilution import RELEASE_COLUMNS as OUTFALL_COLUMNS
+    from wwtp.data_merge.outfall import DIL_COLUMNS
+
+    OUTFALL_COLUMNS = [*DIL_COLUMNS, "W_M3S"]  # added later by outfall_release (as the effluent and canal columns)
 
     # the first release's columns: neither ours nor the outfall's (outfall_release adds those later)
     old = [c for c in rx["columns"] if c not in dis.OUTPUT_COLUMNS and c not in ("HW_HYRIV_ID", "HW_RIVER_DIS")]

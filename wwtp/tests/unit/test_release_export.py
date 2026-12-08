@@ -47,12 +47,12 @@ def _layer(cfg):
 
 
 def _outfalls(layer):
-    """The outfall's columns as ``outfall.release_columns`` returns them: Q_MEAN x and the outfall's reach 30_000 + x
-    (a reported one) for the plant at x."""
+    """The outfall's columns as ``outfall.release_columns`` returns them: DIL_DIST_KM x and the outfall's reach
+    30_000 + x (a reported one) for the plant at x."""
     n = len(layer)
     out = pd.DataFrame({c: [None] * n for c in [*of.COLUMNS, *of.REACH_COLUMNS]}, index=layer.index)
-    out["Q_MEAN"] = np.arange(n, dtype=float)
-    out["Q_SOURCE"], out["OUT_SOURCE"], out["DEST_CODE"] = "watergap3", "UWWTD", "river"
+    out["DIL_DIST_KM"] = np.arange(n, dtype=float)
+    out["DIL_CODE"], out["OUT_SOURCE"], out["DEST_CODE"] = "riverbank", "UWWTD", "river"
     out["HYRIV_ID"] = pd.array([30_000 + x for x in range(n)], dtype="Int64")
     return out
 
@@ -199,7 +199,7 @@ def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeyp
     points = gpd.read_file(target, layer=cfg["layers"]["points"])
     assert sorted(points["HYRIV_ID"].tolist()) == [30_000 + x for x in range(len(layer))]  # the outfall's reach
     by = points.set_index("HYRIV_ID")
-    assert [by.loc[30_000 + x, "Q_MEAN"] for x in range(len(layer))] == list(range(len(layer)))
+    assert [by.loc[30_000 + x, "DIL_DIST_KM"] for x in range(len(layer))] == list(range(len(layer)))
     assert (points["OUT_SOURCE"] == "UWWTD").all() and sorted(points["FIRST_HYRIV_ID"]) == sorted(
         20_000 + x for x in range(len(layer))
     )
