@@ -1,5 +1,5 @@
-"""The distance between the dilution outfall and the real one by plant size, found correctly and incorrectly
-(wwtp.data_merge.outfall_area_check), on made-up plants."""
+"""The distance between the dilution outfall and the real one by plant size (tank area, population), found correctly
+and incorrectly (wwtp.data_merge.outfall_area_check), on made-up plants."""
 
 import geopandas as gpd
 import numpy as np
@@ -28,7 +28,8 @@ def world(tmp_path):
     plants_csv = tmp_path / "plants.csv"
     rows.to_csv(plants_csv, index=False)
     points = gpd.GeoDataFrame({"WASTE_ID": [12, 10, 11, 13, 14, 15],
-                               "total_area": [50_000.0, 0.0, 3_000.0, 10.0, 10.0, 500.0]},
+                               "total_area": [50_000.0, 0.0, 3_000.0, 10.0, 10.0, 500.0],
+                               "2024_zonal_sum": [9e5, 1500.0, 20_000.0, 1.0, 1.0, np.nan]},
                               geometry=[Point(x, 0) for x in range(6)], crs=4326)  # fmt: skip
     release = tmp_path / "release.gpkg"
     rx = load_config("release_export")
@@ -36,11 +37,11 @@ def world(tmp_path):
     rx["paths"] = {**rx["paths"], "release_filepath": str(release)}
     cfg = load_config("outfall_area_check")
     cfg["paths"] = {**cfg["paths"], "validation_plants": str(plants_csv), "output_dir": str(tmp_path / "out")}
-    return cfg, load_config("discharge_dilution"), rx
+    return cfg, rx
 
 
-def test_area_classes():
-    labels, order = oa.area_classes([0.0, np.nan, 999.0, 1000.0, 2e5], [1000, 5000])
+def test_size_classes():
+    labels, order = oa.size_classes([0.0, np.nan, 999.0, 1000.0, 2e5], [1000, 5000])
     assert order == ["none", "<1,000", "1,000-5,000", ">=5,000"]
     assert labels.tolist() == ["none", "none", "<1,000", "1,000-5,000", ">=5,000"]
 
@@ -55,29 +56,32 @@ def test_median_and_percentiles_in_bins_of_equal_plant_numbers():
 
 @pytest.mark.real_atomic_output
 def test_found_correctly_and_incorrectly_by_tank_area(tmp_path):
-    cfg, dcfg, rx = world(tmp_path)
-    plants, summary = oa.run(cfg, dcfg, rx)
+    cfg, rx = world(tmp_path)
+    plants, summary = oa.run(cfg, rx)
     by = plants.set_index("WASTE_ID")
     assert sorted(by.index) == [10, 11, 15]  # no reach, at the plant and the other candidate left out
     assert by["found"].to_dict() == {10: "correctly", 11: "incorrectly", 15: "correctly"}
-    assert by["tank_area_m2"].to_dict() == {10: 0.0, 11: 3000.0, 15: 500.0}
-    assert by["area_class"].to_dict() == {10: "none", 11: "1,000-5,000", 15: "<1,000"}
+    assert by["total_area"].to_dict() == {10: 0.0, 11: 3000.0, 15: 500.0}
+    assert by["total_area_class"].to_dict() == {10: "none", 11: "1,000-5,000", 15: "<1,000"}
+    assert by["2024_zonal_sum_class"].to_dict() == {10: "<2,000", 11: "10,000-100,000", 15: "none"}
     assert by["distance_km"].to_dict() == {10: 0.1, 11: 1.6, 15: 0.3}
     assert by.loc[11, ["model_lon", "real_lon", "relation"]].tolist() == [3.0, 1.0, "other river"]
-    table = summary.set_index(["found", "tank_area"])
+    table = summary[summary["size"] == "total_area"].set_index(["found", "size_class"])
     assert table.loc[("correctly", "all"), ["plants", "distance_km_median"]].tolist() == [2, pytest.approx(0.2)]
     assert table.loc[("correctly", "none"), "share_of_group"] == 0.5
     assert table.loc[("incorrectly", "1,000-5,000"), "plants"] == 1
     assert table.loc[("all", "all"), "plants"] == 3
+    people = summary[summary["size"] == "2024_zonal_sum"].set_index(["found", "size_class"])
+    assert people.loc[("correctly", "none"), "plants"] == 1 and people.loc[("all", "all"), "plants"] == 3
     for name in ("outfall_area_plants.csv", "outfall_area_summary.csv", "outfall_area_check.png",
                  "outfall_area_check.pdf"):  # fmt: skip
         assert (tmp_path / "out" / name).stat().st_size > 0, name
 
 
 def test_plants_missing_from_the_release_stop_it(tmp_path):
-    cfg, dcfg, rx = world(tmp_path)
+    cfg, rx = world(tmp_path)
     validation = pd.read_csv(cfg["paths"]["validation_plants"])
     validation.loc[0, "WASTE_ID"] = 99
     validation.to_csv(cfg["paths"]["validation_plants"], index=False)
     with pytest.raises(ValueError, match="not in the release"):
-        oa.run(cfg, dcfg, rx)
+        oa.run(cfg, rx)

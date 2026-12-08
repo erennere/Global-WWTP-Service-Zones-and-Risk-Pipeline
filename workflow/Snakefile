@@ -43,7 +43,7 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
                                 canal_check.csv (the canal flag against real outfalls on canals),
                                 destination_check.csv (reported against modelled destination)
     snakemake outfall_area_check    the distance between the dilution outfall and the real one by
-                                plant size (tank area), found correctly and incorrectly (after
+                                plant size (tank area, population), found correctly and incorrectly (after
                                 discharge_validation): data/release/discharge_validation/outfall_area_*
     snakemake national_data     downloads the validation references and national plant registers (on
                                 the login node) and describes them, with every register plant's distance
@@ -538,7 +538,7 @@ rule discharge_validation:
     shell: STAGE
 
 
-# The distance between the dilution outfall and the real one by plant size (tank area), found
+# The distance between the dilution outfall and the real one by plant size (tank area, population), found
 # correctly (on the real outfall's reach) and incorrectly: tables and a figure next to the validation's.
 OA = wf.config("outfall_area_check")["paths"]
 OA_OUT = [f"{OA['output_dir']}/{name}" for name in ("outfall_area_plants.csv", "outfall_area_summary.csv",

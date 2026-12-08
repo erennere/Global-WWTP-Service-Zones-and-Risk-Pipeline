@@ -1429,16 +1429,20 @@ outfall:
     report: '{data_dir}/release/outfall_release_report.csv'
     effluent_check: '{data_dir}/release/effluent_check.csv'
 
-# How far the dilution outfall (release columns DIL_*) lies from the real one, by plant size (release
-# column total_area, the tank area: the dilution rule's footprint), for the outfalls found correctly (on the real outfall's
-# reach) and incorrectly (wwtp/data_merge/outfall_area_check.py, rule outfall_area_check after discharge_validation;
-# Eren, 8 Dec 2026). The plants of discharge_validation's plants.csv, this candidate.
+# How far the dilution outfall (release columns DIL_*) lies from the real one, by plant size, for the outfalls found
+# correctly (on the real outfall's reach) and incorrectly (wwtp/data_merge/outfall_area_check.py, rule
+# outfall_area_check after discharge_validation; Eren, 8 Dec 2026). The plants of discharge_validation's plants.csv,
+# this candidate.
 outfall_area_check:
   candidate: 'dilution'
-  # Size classes of the summary (tank area, m²); a plant without detected tanks (0 or none) is a class of its own
-  area_breaks_m2: [1000, 5000, 20000, 100000]
-  # Figure (linear axes, Eren 8 Dec 2026): median and 25th / 75th percentile in this many bins of the tank area with
-  # the same number of plants; the axes end at this quantile of the tank area and of the distances
+  # The plant sizes, one row of the figure each (Eren, 8 Dec 2026): the release column, its axis label, the label of
+  # plants without it (0 or missing) and the class breaks of the summary. Tank area: all detected tanks (m²; the
+  # dilution rule's footprint); population: the people in the service area (the dilution rule's size)
+  sizes:
+    - {column: 'total_area', label: 'plant size: tank area (total_area, m²)', none: 'no tanks', breaks: [1000, 5000, 20000, 100000]}
+    - {column: '2024_zonal_sum', label: 'plant size: population served (2024_zonal_sum, people)', none: 'no people', breaks: [2000, 10000, 100000, 1000000]}
+  # Figure (linear axes, Eren 8 Dec 2026): median and 25th / 75th percentile in this many bins of the size with the
+  # same number of plants; the axes end at this quantile of the size and of the distances
   size_bins: 10
   axis_quantile: 0.99
   figure_dpi: 200

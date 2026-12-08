@@ -598,11 +598,26 @@ class FlowComparison(Section):
         return self
 
 
+class OutfallSize(Strict):
+    """One plant size of outfall_area_check: release column, axis label, label of plants without it, class breaks."""
+
+    column: str
+    label: str
+    none: str
+    breaks: list[PositiveFloat] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _ascending(self):
+        if self.breaks != sorted(set(self.breaks)):
+            raise ValueError("breaks must be ascending, without repeats")
+        return self
+
+
 class OutfallAreaCheck(Section):
-    """the dilution outfall against the real ones by plant size (wwtp/data_merge/outfall_area_check.py)."""
+    """The dilution outfall against the real ones by plant size (wwtp/data_merge/outfall_area_check.py)."""
 
     candidate: str
-    area_breaks_m2: list[PositiveFloat] = Field(min_length=1)
+    sizes: list[OutfallSize] = Field(min_length=1)
     size_bins: PositiveInt
     axis_quantile: Annotated[float, Field(gt=0, le=1)]
     figure_dpi: PositiveInt
@@ -610,8 +625,9 @@ class OutfallAreaCheck(Section):
 
     @model_validator(mode="after")
     def _consistent(self):
-        if self.area_breaks_m2 != sorted(set(self.area_breaks_m2)):
-            raise ValueError("area_breaks_m2 must be ascending, without repeats")
+        columns = [size.column for size in self.sizes]
+        if len(set(columns)) != len(columns):
+            raise ValueError("sizes repeat a column")
         missing = {"validation_plants", "output_dir"} - set(self.paths)
         if missing:
             raise ValueError(f"paths needs {sorted(missing)}")
