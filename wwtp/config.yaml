@@ -1340,6 +1340,12 @@ discharge_validation:
   nearest_reach_max_m: 10000
   # Our method is tested at these larger-river radii (km; 0 = the first river; at most discharge.max_path_km)
   radii_km: [0, 1, 2, 5, 10, 20]
+  # Option 3 with an extra rule for large plants (Eren, 8 Dec 2026): plants serving at least large_plant_people
+  # (discharge_dilution's size_column) go to the largest river downstream within each of these radii (km; our
+  # method's larger river, from the first river downhill), the rest keep option 3's outfall: candidates
+  # dilution_large_<r>km; summary group "people served" (below / above large_plant_people)
+  large_plant_people: 100000
+  large_plant_radii_km: [1, 2, 3, 5, 7, 10]
   # flow_within_x<factor>: the candidate reach's mean discharge within this factor of the real one
   flow_factor: 2
   # Size classes of the real outfalls' rivers (HydroRIVERS mean discharge, m³/s) for WaterGAP 3 against HydroRIVERS

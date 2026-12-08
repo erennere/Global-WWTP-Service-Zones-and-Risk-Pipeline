@@ -675,6 +675,8 @@ class DischargeValidation(Section):
     snap_m: PositiveFloat
     nearest_reach_max_m: PositiveFloat
     radii_km: list[NonNegativeFloat] = Field(min_length=1)
+    large_plant_people: PositiveFloat
+    large_plant_radii_km: list[PositiveFloat] = Field(min_length=1)
     flow_factor: Annotated[float, Field(gt=1)]
     flow_size_breaks: list[PositiveFloat] = Field(min_length=1)
     paths: Paths

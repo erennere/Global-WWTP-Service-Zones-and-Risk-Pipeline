@@ -36,6 +36,9 @@ Candidates, each with a reach, a point and a type (river / sea / inland_sink / n
 - ``nearest_reach``: the HydroRIVERS reach nearest to the plant (within ``nearest_reach_max_m``), at its point
   closest to the plant: what plain snapping gives.
 - ``mixed``: downhill decides sea or inland sink (``radius_0km``); a river: the nearest reach.
+- ``dilution_large_<r>km``: option 3 with an extra rule for large plants (Eren, 8 Dec 2026): a plant serving at least
+  ``large_plant_people`` goes to the largest river downstream within r km (our method's larger river), the rest keep
+  option 3's outfall; r of ``large_plant_radii_km``. Summary group "people served": below / above that size.
 - ``dilution``: option 3 (section discharge_dilution, wwtp/data_merge/discharge_dilution.py): where the river
   dilutes the plant's effluent at least df_min times, within a path cap by plant size; its reach is the one
   nearest to its outfall within ``snap_m`` (as for the real outfalls). plants.csv also holds each plant's option
@@ -480,6 +483,29 @@ def dilution(points, cfg):
     return cand, found, line
 
 
+def large_plants(points, option3, people, radii, cfg):
+    """Option 3 with an extra rule for large plants (Eren, 8 Dec 2026): a plant serving at least
+    ``large_plant_people`` (``people``) goes to the largest river downstream within r km of it (our method's larger
+    river, traced from the first river downhill; ``radii`` holds the radii traced already), every other plant keeps
+    option 3's outfall (``option3``). One candidate dilution_large_<r>km per r of ``large_plant_radii_km``."""
+    big = (people >= float(cfg["large_plant_people"])).to_numpy()
+    logger.info("large plants (at least %s people): %d of %d", f"{float(cfg['large_plant_people']):,.0f}",
+                int(big.sum()), len(points))  # fmt: skip
+    out = {}
+    for r in cfg["large_plant_radii_km"]:
+        cand = option3.copy()
+        if big.any():
+            traced = radii[r] if r in radii else ours(points.geometry[big], cfg, r)
+            idx = points.index[big]
+            for column in ("reach", "lon", "lat", "type"):
+                cand[column] = cand[column].astype(object)
+                cand.loc[idx, column] = traced.loc[idx, column].astype(object).to_numpy()
+            cand["reach"] = pd.to_numeric(cand["reach"], errors="coerce").astype(option3["reach"].dtype)
+            cand["lon"], cand["lat"] = cand["lon"].astype(float), cand["lat"].astype(float)
+        out[f"dilution_large_{float(r):g}km"] = cand
+    return out
+
+
 def mixed(first, near):
     """The mixed option: downhill decides sea or inland sink (``first``, radius 0); a river: the nearest reach."""
     out = near.copy()
@@ -600,7 +626,7 @@ def point_flows(plants, table, cfg):
 
 def summarize(plants, cfg):
     """Shares and medians per candidate and group (all, head to head with HydroWASTE, water body type, country,
-    option 3's code of the plant)."""
+    option 3's code of the plant, modelled destination, people served below or above ``large_plant_people``)."""
     factor = np.log10(float(cfg["flow_factor"]))
     hw = plants[(plants["candidate"] == "hydrowaste") & (plants["type"] != dis.NONE)]["plant"]
     groups = [("all", "all", plants), ("head to head with HydroWASTE", "all", plants[plants["plant"].isin(hw)])]
@@ -608,6 +634,9 @@ def summarize(plants, cfg):
     groups += [("country", k, g) for k, g in plants.groupby(plants["ISO_2"].astype(str))]
     groups += [("option 3 code", k, g) for k, g in plants.groupby(plants["dilution_code"].astype(str))]
     groups += [("modelled destination", k, g) for k, g in plants.groupby(plants["modelled_destination"].astype(str))]
+    limit = float(cfg["large_plant_people"])
+    size = np.where(plants["people"] >= limit, f">={limit:,.0f}", f"<{limit:,.0f}")
+    groups += [("people served", k, g) for k, g in plants.groupby(size)]
     rows = []
     for group, value, df in groups:
         for name, d in df.groupby("candidate", sort=False):
@@ -791,10 +820,14 @@ def run(cfg, release_cfg):
     found.append(measure("mixed", mixed(first, near), truth, table, cfg))
     option3, option3_columns, lakes_line = dilution(subset, cfg)
     found.append(measure("dilution", option3, truth, table, cfg))
+    people = pd.to_numeric(subset[dcfg["size_column"]], errors="coerce")
+    for name, cand in large_plants(subset, option3, people, radii, cfg).items():
+        found.append(measure(name, cand, truth, table, cfg))
     extra = pd.DataFrame([hw_line, lakes_line]).assign(too_far=0, plants_linked=0)
     sources = pd.concat([sources, extra], ignore_index=True)
     write_sources(sources, out)
     plants = pd.concat(found, ignore_index=True)
+    plants["people"] = plants["plant"].map(people)
     for name, column in (("dilution_code", "DIL_CODE"), ("dilution_df", "DIL_DF"), ("dilution_df_low", "DIL_DF_LOW"),
                          ("dilution_flow", "DIL_FLOW")):  # fmt: skip
         plants[name] = plants["plant"].map(option3_columns[column])
