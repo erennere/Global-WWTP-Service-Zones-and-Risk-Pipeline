@@ -576,6 +576,7 @@ def test_the_settlement_model_raster_is_picked_from_the_zip(tmp_path):
         ur.check_smod(str(tmp_path / "geo.tif"))
 
 
+@pytest.mark.real_atomic_output  # a failed download must not be kept: needs the real atomic_output
 def test_fetch_keeps_the_zip_and_extracts_the_named_raster(tmp_path, monkeypatch):
     import zipfile
 
@@ -589,6 +590,8 @@ def test_fetch_keeps_the_zip_and_extracts_the_named_raster(tmp_path, monkeypatch
     listing = f'<a href="../">Parent</a><a href="{stem}.zip">{stem}.zip</a>'
 
     class Response:
+        headers = {"Content-Type": "application/zip"}
+
         def __init__(self, body):
             self.body, self.text = body, body.decode() if isinstance(body, bytes) and body[:1] == b"<" else ""
 
@@ -621,3 +624,9 @@ def test_fetch_keeps_the_zip_and_extracts_the_named_raster(tmp_path, monkeypatch
         assert src.read(1).max() == 21
     ur.fetch_smod(cfg)  # the kept zip is not downloaded again
     assert calls[-1] == "https://h/x/V2-0/"
+    # a download that is not a zip (an error page) is reported and not kept
+    (tmp_path / "smod" / f"{stem}.zip").unlink()
+    payload.write_bytes(b"<html>Access denied</html>")
+    with pytest.raises(ValueError, match="not a zip"):
+        ur.fetch_smod(cfg)
+    assert not (tmp_path / "smod" / f"{stem}.zip").exists()

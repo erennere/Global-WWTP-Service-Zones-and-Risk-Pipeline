@@ -153,15 +153,25 @@ def fetch_smod(cfg):
     listing.raise_for_status()
     url = smod_zip_url(cfg["smod_url"], listing.text)
     zip_path = os.path.join(folder, os.path.basename(url))
-    if os.path.exists(zip_path):
+    if os.path.exists(zip_path) and zipfile.is_zipfile(zip_path):
         logger.info("zip already downloaded: %s", zip_path)
     else:
         logger.info("downloading %s", url)
         with session.get(url, timeout=timeout, stream=True) as response:
             response.raise_for_status()
-            with atomic_output(zip_path) as tmp, open(tmp, "wb") as f:
-                for chunk in response.iter_content(chunk_size=1 << 20):
-                    f.write(chunk)
+            logger.info(
+                "content type %s", response.headers["Content-Type"] if "Content-Type" in response.headers else "-"
+            )
+            with atomic_output(zip_path) as tmp:
+                with open(tmp, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=1 << 20):
+                        f.write(chunk)
+                if not zipfile.is_zipfile(tmp):  # not kept: a rerun downloads again
+                    with open(tmp, "rb") as f:
+                        head = f.read(300)
+                    raise ValueError(
+                        f"{url}: the download is not a zip ({os.path.getsize(tmp)} bytes), it begins {head!r}"
+                    )
         logger.info("downloaded %d bytes", os.path.getsize(zip_path))
     with zipfile.ZipFile(zip_path) as archive:
         names = archive.namelist()

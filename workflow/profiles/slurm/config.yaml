@@ -13,5 +13,7 @@ latency-wait: 60
 retries: 1
 rerun-incomplete: true
 printshellcmds: true
+# a failed job's log goes into the run's output (nohup ... > run.out): the error is there, not only in the log file
+show-failed-logs: true
 default-resources:
   - slurm_partition=cpu-single
