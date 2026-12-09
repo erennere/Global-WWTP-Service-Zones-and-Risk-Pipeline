@@ -173,6 +173,34 @@ fix, not done).
   come from JMP); the catchments and Eurostat / OECD are.
 - The release stays on combined_25_spread until that check is back (release_export.size_measure).
 
+## Pipeline check (cluster, 9 Dec 20:06-21:37 CET, p119; size_measure_validation)
+All 11 steps ran without errors; cluster fit = config values; masks ok for all 47 countries (kept rural
+share 0-94 %, mean 21 %); create_voronoi loaded the near-town land of 47 countries. bffp and bfcb25 were
+rebuilt on the way (all_annotated_v3.gpkg newer than their layers).
+
+| per plant (class-balanced x) | released cb25s | cb25ur |
+|---|---|---|
+| GB catchments (independent) | 1.398 | 1.393 |
+| NL units (independent) | 1.259 | 1.250 |
+| US sewersheds (calibration) | 1.605 | 1.540 |
+| HydroWASTE reported (independent) | 1.830 | 1.759 |
+| UWWTD agglomerations (independent) | 1.973 | 2.084 (worse; served/reported 0.55 -> 0.52) |
+
+| per country | released: MAE / bias pp | cb25ur |
+|---|---|---|
+| JMP total (102; not independent for cb25ur) | 6.95 / -3.97 | 4.63 / -4.62 |
+| Eurostat (31, independent) | 10.04 / -6.77 | 9.56 / -8.96 |
+| OECD (41, independent) | 11.37 / -9.27 | 11.62 / -11.49 |
+| world served share (JMP 39.9 %) | 39.7 % | 37.4 % |
+
+The over-served countries of the released layer come down to JMP (EG +23 -> -6 pp, BR +14 -> -1, CO +12
+-> 0, JP +8 -> -1); no country is > 5 pp above JMP any more (was 11). The under-service of the pipeline
+against the stand-in stays (30 countries > 5 pp below JMP, as before; IT -11, SA -11, CA -6, TR -5, MX -4,
+CN -3.5): the radii are tuned on the stand-in, which has no basin boundaries and no split between
+neighbouring plants, so the pipeline serves fewer people than the stand-in in most countries. Before, the
+over-served countries hid this in the world total. Not released; next step proposed: tune each
+country's radius against the pipeline's own served share (one correction round + check).
+
 ## Found on the way
 
 - Since 1 Dec (3077e68, discharge validation) `connection_radius.paths.validation_dir` resolved to
