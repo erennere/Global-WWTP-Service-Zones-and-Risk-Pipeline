@@ -151,10 +151,13 @@ def smod_at(path, lon, lat, strip_rows):
     if len(lon) == 0:
         return out
     with rasterio.open(path) as src:
-        x, y = Transformer.from_crs("EPSG:4326", src.crs, always_xy=True).transform(
+        x, y = Transformer.from_crs("EPSG:4326", src.crs.to_wkt(), always_xy=True).transform(
             np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
         )
-        col, row = ~src.transform @ (np.asarray(x), np.asarray(y))
+        # the inverse transform written out: `~t * (x, y)` and `~t @ (x, y)` each fail on one affine release
+        inv = ~src.transform
+        x, y = np.asarray(x), np.asarray(y)
+        col, row = inv.a * x + inv.b * y + inv.c, inv.d * x + inv.e * y + inv.f
         row, col = np.floor(row).astype(np.int64), np.floor(col).astype(np.int64)
         inside = (row >= 0) & (row < src.height) & (col >= 0) & (col < src.width)
         nodata = src.nodata

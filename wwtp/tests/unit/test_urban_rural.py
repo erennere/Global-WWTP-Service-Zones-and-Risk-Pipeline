@@ -60,7 +60,8 @@ def test_smod_is_read_at_the_point_and_nodata_is_zero(tmp_path):
     lat = np.array([51.8, 51.8, 51.6, 10.0])  # the last point lies outside the raster
     got = ur.smod_at(str(tmp_path / "s.tif"), lon, lat, strip_rows=3)
     x, y = Transformer.from_crs("EPSG:4326", MOLLWEIDE, always_xy=True).transform(lon[:3], lat[:3])
-    col, row = ~transform @ (np.asarray(x), np.asarray(y))
+    inv = ~transform
+    col, row = inv.a * np.asarray(x) + inv.c, inv.e * np.asarray(y) + inv.f
     assert list(got[:3]) == list(band[np.floor(row).astype(int), np.floor(col).astype(int)])
     assert got[0] == 30 and got[1] == 11 and got[3] == 0
 
