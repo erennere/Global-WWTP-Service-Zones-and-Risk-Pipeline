@@ -2345,8 +2345,9 @@ urban_rural:
   country_boundary_column: null
   request_timeout_seconds: null
   # GHS-SMOD R2023A, epoch 2020, 1 km World Mollweide (Degree of Urbanisation stage I, level 2 classes):
-  # the folder holding one zip with one GeoTIFF; downloaded once on the login node
-  smod_url: 'https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_SMOD_GLOBE_R2023A/GHS_SMOD_E2020_GLOBE_R2023A_54009_1000/V2-0/'
+  # the zip of the settlement model itself (the folder also holds the _UC_ and _DUC_ zips); its GeoTIFF is
+  # the one named like the zip. Downloaded once on the login node
+  smod_url: 'https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_SMOD_GLOBE_R2023A/GHS_SMOD_E2020_GLOBE_R2023A_54009_1000/V2-0/GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_V2_0.zip'
   # Ranking 'smod': these classes from the most urban down (30 urban centre, 23 dense, 22 semi-dense,
   # 21 suburban urban cluster, 13 rural cluster, 12 low, 11 very low density rural, 10 water); cells with
   # another value (no data) last

@@ -550,13 +550,6 @@ def _fits_in_sample(t, meta, methods):
     return out
 
 
-def test_the_one_zip_of_the_folder_listing():
-    html = '<a href="?C=N;O=D">Name</a><a href="../">Parent</a><a href="GHS_SMOD_E2020_X.zip">GHS_SMOD_E2020_X.zip</a>'
-    assert ur.smod_zip_url("https://h/x/V2-0/", html) == "https://h/x/V2-0/GHS_SMOD_E2020_X.zip"
-    with pytest.raises(ValueError, match="expected one .zip"):
-        ur.smod_zip_url("https://h/x/", html + '<a href="other.zip">o</a>')
-
-
 def test_the_settlement_model_raster_is_picked_from_the_zip(tmp_path):
     url = "https://h/x/V2-0/GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_V2_0.zip"
     names = [
@@ -587,13 +580,12 @@ def test_fetch_keeps_the_zip_and_extracts_the_named_raster(tmp_path, monkeypatch
         archive.write(tmp_path / "src.tif", f"{stem}/{stem}.tif")
         archive.writestr(f"{stem}/other_V2_0.tif", b"not a raster")
         archive.writestr(f"{stem}/boundaries.gpkg", b"x")
-    listing = f'<a href="../">Parent</a><a href="{stem}.zip">{stem}.zip</a>'
 
     class Response:
         headers = {"Content-Type": "application/zip"}
 
         def __init__(self, body):
-            self.body, self.text = body, body.decode() if isinstance(body, bytes) and body[:1] == b"<" else ""
+            self.body = body
 
         def raise_for_status(self):
             pass
@@ -613,17 +605,18 @@ def test_fetch_keeps_the_zip_and_extracts_the_named_raster(tmp_path, monkeypatch
     class Session:
         def get(self, url, timeout, stream=False):
             calls.append(url)
-            return Response(listing.encode() if url.endswith("/") else payload.read_bytes())
+            return Response(payload.read_bytes())
 
     monkeypatch.setattr(ur, "requests_session_with_retries", lambda: Session())
-    cfg = {"smod_url": "https://h/x/V2-0/", "request_timeout_seconds": 5, "paths": {"smod_dir": str(tmp_path / "smod")}}
+    url = f"https://h/x/V2-0/{stem}.zip"  # the folder also holds the _UC_ and _DUC_ zips
+    cfg = {"smod_url": url, "request_timeout_seconds": 5, "paths": {"smod_dir": str(tmp_path / "smod")}}
     ur.fetch_smod(cfg)
-    assert calls == ["https://h/x/V2-0/", f"https://h/x/V2-0/{stem}.zip"]
+    assert calls == [url]
     assert (tmp_path / "smod" / f"{stem}.zip").exists()
     with rasterio.open(tmp_path / "smod" / "ghs_smod.tif") as src:
         assert src.read(1).max() == 21
     ur.fetch_smod(cfg)  # the kept zip is not downloaded again
-    assert calls[-1] == "https://h/x/V2-0/"
+    assert calls == [url]
     # a download that is not a zip (an error page) is reported and not kept
     (tmp_path / "smod" / f"{stem}.zip").unlink()
     payload.write_bytes(b"<html>Access denied</html>")

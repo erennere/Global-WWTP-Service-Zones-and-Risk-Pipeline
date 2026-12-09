@@ -22,7 +22,7 @@ of every rule, national scale k and urban cut without another pass over the cell
 
 Commands (``python -m wwtp.calibration.urban_rural <command>``; settings: section ``urban_rural``)::
 
-    fetch       GHS-SMOD: the one zip in the folder ``smod_url`` (one GeoTIFF, 1 km Mollweide) -> paths.smod_dir
+    fetch       GHS-SMOD: the zip ``smod_url``, its GeoTIFF named like the zip (1 km Mollweide) -> paths.smod_dir
     histograms  per country with plants and a WorldPop raster of ``year``: people by rank percentile and
                 threshold bin, for both rankings and by SMOD class, and the density of every rank bin
                 (ur_histograms.npz, ur_countries.csv); the
@@ -108,14 +108,6 @@ METHODS = ("total", "urban", "joint", "two_reach", "fringe")
 # --------------------------------------------------------------------------- #
 # GHS-SMOD                                                                    #
 # --------------------------------------------------------------------------- #
-def smod_zip_url(listing_url, html):
-    """The one .zip linked from the folder listing ``html`` of ``listing_url``, as an absolute URL."""
-    names = sorted(set(re.findall(r'href="([^"?/]+\.zip)"', html)))
-    if len(names) != 1:
-        raise ValueError(f"{listing_url}: expected one .zip in the folder listing, found {names}")
-    return listing_url.rstrip("/") + "/" + names[0]
-
-
 def smod_member(names, zip_url):
     """The settlement-model GeoTIFF of the zip: the one named like the zip (the zip also holds other files)."""
     stem = os.path.splitext(os.path.basename(zip_url))[0]
@@ -140,7 +132,7 @@ def check_smod(path):
 
 
 def fetch_smod(cfg):
-    """Download the GHS-SMOD zip in the folder ``smod_url`` (kept next to it) and extract its GeoTIFF.
+    """Download the GHS-SMOD zip ``smod_url`` (kept in smod_dir) and extract its GeoTIFF.
 
     Every step is logged, so a failure shows how far it got.
     """
@@ -148,10 +140,7 @@ def fetch_smod(cfg):
     os.makedirs(folder, exist_ok=True)
     session = requests_session_with_retries()
     timeout = int(cfg["request_timeout_seconds"])
-    logger.info("listing %s", cfg["smod_url"])
-    listing = session.get(cfg["smod_url"], timeout=timeout)
-    listing.raise_for_status()
-    url = smod_zip_url(cfg["smod_url"], listing.text)
+    url = cfg["smod_url"]
     zip_path = os.path.join(folder, os.path.basename(url))
     if os.path.exists(zip_path) and zipfile.is_zipfile(zip_path):
         logger.info("zip already downloaded: %s", zip_path)
@@ -908,7 +897,9 @@ def district_rows(loc, t, fits, ranking, measure, urban_min_people):
         urban_cell = l[f"q_{ranking}"].to_numpy() < share
         near = np.minimum(l[f"f_{ranking}"].to_numpy(), l[f"d_{measure}"].to_numpy())
         town = l["people"].to_numpy() >= urban_min_people
-        drained = (l["drainage"] / l["dwellings"]).clip(upper=1).to_numpy()
+        dwellings = l["dwellings"].to_numpy(dtype=float)
+        has_dwellings = dwellings > 0  # the drainage share only where there are dwellings
+        drained = np.minimum(l["drainage"].to_numpy(dtype=float) / np.where(has_dwellings, dwellings, 1.0), 1.0)
         people = l["people"].to_numpy(dtype=float)
         for method, f in fits.items():
             served = served_flag(
@@ -929,7 +920,9 @@ def district_rows(loc, t, fits, ranking, measure, urban_min_people):
                         "localities": label,
                         "people": float(w.sum()),
                         "served_share": float((served[mask] * w).sum() / w.sum()),
-                        "drainage_share": float((drained[mask] * w).sum() / w.sum()),
+                        "drainage_share": float(
+                            (drained * people)[mask & has_dwellings].sum() / people[mask & has_dwellings].sum()
+                        ),
                         "urban_cells_share": float((urban_cell[mask] * w).sum() / w.sum()),
                     }
                 )
