@@ -22,6 +22,9 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
         sweep_layers                  only the service areas + population of the grid
     snakemake size_measure_layers   the configured variant's population layers with the other size
                                 measures of workflow.size_measure_layers (footprint, combined)
+        size_measure_validation       those layers against the released one per plant (GB, NL, US catchments)
+                                and per country (JMP, Eurostat, OECD): data/sensitivity/sweep_validation/
+                                size_measures/results.zip to send back
     snakemake release_export    a population layer in the release format of HeiGIT_WWTP_LVL9_BFK0_8_LOG_MULT.gpkg
                                 (data/release/; which variant: section release_export, e.g. its size_measure),
                                 with where each plant's wastewater reaches a river or the sea (section discharge)
@@ -80,7 +83,9 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
                                 (data/figures/validation/validation_results.zip; after the sweep)
     snakemake urban_rural       urban and rural served shares of the radius rule against JMP's urban and rural
                                 shares, and calibrations that use them (GHS-SMOD downloaded first, once):
-                                data/calibration/urban_rural/urban_rural_results.zip to send back, ur_fit_*.csv
+                                data/calibration/urban_rural/urban_rural_results.zip to send back, ur_fit_*.csv,
+                                ur_country_radius.yaml (the per-country radii and fringe widths of
+                                combined_25_ur), and the near-town land of its rural cut (near_town.gpkg)
     snakemake calibration_figures   Extended Data figures and LaTeX numbers of the calibration from its tables
                                 (data/figures/calibration; paper/methods_calibration.tex)
 
@@ -144,6 +149,7 @@ TARGETS = {
     "sweep": "whole sweep grid: service areas + population, validation and the recommended candidate",
     "sweep_layers": "only the service areas + population of the sweep grid",
     "size_measure_layers": "the configured variant's population layers with the size measures of workflow.size_measure_layers",
+    "size_measure_validation": "the size-measure layers against the released one (GB, NL, US catchments; JMP, Eurostat, OECD)",
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
@@ -373,7 +379,7 @@ for v in VARIANTS:
 
         rule:
             name: f"create_voronoi__{v.tag}__a{a}"
-            input: ANNOTATED, wf.watershed(v.level)
+            input: ANNOTATED, wf.watershed(v.level), wf.rural_keep_inputs(v)
             output: wf.service_areas(v, a)
             params: module="create_voronoi", cli=["--approach", a, *v.cli()], **wf.sizing_params(v)
             log: wf.log(f"create_voronoi_a{a}", v)
@@ -394,7 +400,8 @@ for v in VARIANTS:
 
     rule:
         name: f"find_unconnected_industrial_areas__{v.tag}"
-        input: wf.industrial_land(v.level, v.version), ANNOTATED, wf.watershed(v.level)
+        input: wf.industrial_land(v.level, v.version), ANNOTATED, wf.watershed(v.level),
+               wf.rural_keep_inputs(v, "find_unconnected_industrial_areas")
         output: wf.config("find_unconnected_industrial_areas", v)["paths"]["industrial_unconnected_output"]
         params: module="industrial_analysis.find_unconnected_industrial_areas", cli=v.cli()
         log: wf.log("find_unconnected_industrial_areas", v)
@@ -406,6 +413,7 @@ for v in VARIANTS:
 rule size_measure_layers:
     """The configured variant's population layers with the size measures of workflow.size_measure_layers."""
     input: [wf.population_layer(v, a) for v in SIZE_LAYERS for a in wf.config("workflow")["size_measure_layers"]["approaches"]]
+
 
 
 # Where each plant's wastewater reaches a river or the sea (section discharge): the HydroSHEDS rasters once,
@@ -703,6 +711,18 @@ rule sweep_validation:
 rule sweep:
     """The sweep grid: service areas + population of every variant, validated, and the choice."""
     input: rules.sweep_layers.input, rules.sweep_validation.output
+
+
+rule size_measure_validation:
+    """The size-measure layers against the released one, per plant (GB, NL, US catchments; HydroWASTE, UWWTD) and per
+    country (JMP, Eurostat, OECD): data/sensitivity/sweep_validation/size_measures/ (results.zip to send back)."""
+    input: rules.size_measure_layers.input, rules.sweep_validation_references.output
+    output: [f"{SV['output_dir']}/size_measures/{name}" for name in ("scores.csv", "national_scores.csv", "national_countries.csv", "national_regions.csv", "choice.csv", "summary.md", "results.zip")]
+    params: module="sensitivity_analysis_scripts.sweep_validation", cli=["score", "--set", "size_measures"]
+    log: wf.log("size_measure_validation")
+    threads: threads("sweep_validation")
+    resources: **res("sweep_validation")
+    shell: STAGE
 
 
 VF = wf.config("validation_figures")
@@ -1006,7 +1026,11 @@ UR_HISTOGRAM_SETTINGS = ("year", "aggregate_cells", "candidate_plants", "size_me
                          "polygon_match_distance_m", "district_references")
 UR_FIT_SETTINGS = ("fit_size_measure", "released_size_measure", "fit_rankings", "fit_methods", "fit_grid_km",
                    "fringe_grid_km", "fringe_cap_km", "size_scale_limits", "cap_km", "jmp_series", "reference_max_year_gap", "check_references",
-                   "urban_locality_min_people", "plant_bootstrap_samples", "plant_bootstrap_seed")
+                   "urban_locality_min_people", "plant_bootstrap_samples", "plant_bootstrap_seed", "country_method",
+                   "country_ranking")
+UR_MASK_SETTINGS = ("year", "aggregate_cells", "smod_classes", "jmp_series", "reference_max_year_gap", "country_ranking",
+                    "mask_size_measure")
+UR_MASK_WIDTHS = json.dumps(wf.config("create_voronoi")["radius_calibration"][wf.config("urban_rural")["mask_size_measure"]].get("rural_fringe_km") or {}, sort_keys=True)
 rule urban_rural_fetch:
     """GHS-SMOD (Degree of Urbanisation, 1 km), downloaded once (a local job: the login node has internet)."""
     output: f"{UR['smod_dir']}/ghs_smod.tif"
@@ -1032,15 +1056,28 @@ rule urban_rural_histograms:
 rule urban_rural_fit:
     """The released rule's urban and rural served shares and the calibrations of fit_methods (light: local)."""
     input: rules.urban_rural_histograms.output
-    output: [f"{UR['output_dir']}/{name}" for name in ("ur_fit_summary.csv", "ur_fit_countries.csv", "ur_released.csv")]
+    output: [f"{UR['output_dir']}/{name}" for name in ("ur_fit_summary.csv", "ur_fit_countries.csv", "ur_released.csv", "ur_country_radius.csv")]
     params: module="calibration.urban_rural", cli=["fit"], **wf.settings_params("urban_rural", *UR_FIT_SETTINGS)
     log: wf.log("urban_rural_fit")
     localrule: True
     shell: STAGE
 
 
+rule urban_rural_masks:
+    """The near-town land of the rural cut (create_voronoi.radius_calibration[mask_size_measure].rural_fringe_km):
+    urban 1 km blocks and blocks within the country's width of them (create_voronoi.paths.rural_keep)."""
+    input: wf.stamp("download_pop"), rules.urban_rural_fetch.output, rules.connection_radius_references.output
+    output: UR["near_town"], f"{UR['output_dir']}/near_town_status.csv"
+    params: module="calibration.urban_rural", cli=["masks"], widths=hashlib.sha256(UR_MASK_WIDTHS.encode()).hexdigest()[:12],
+            **wf.settings_params("urban_rural", *UR_MASK_SETTINGS)
+    log: wf.log("urban_rural_masks")
+    threads: threads("urban_rural_masks")
+    resources: **res("urban_rural_masks")
+    shell: STAGE
+
+
 rule urban_rural:
-    input: rules.urban_rural_fit.output
+    input: rules.urban_rural_fit.output, rules.urban_rural_masks.output
 
 
 CF = wf.config("calibration_figures")

@@ -42,8 +42,9 @@ _OVERRIDE_FIELDS = (
 )
 # Path token for the service-radius mode when dynamic_buffering is on.
 SIZE_MEASURE_TOKENS = {"reported": "rep", "footprint": "fp"} | {
-    m: "cb" + m.removeprefix("combined_").replace("_spread", "s") for m in settings.CombinedMeasure.__args__
-}  # combined_25 -> cb25, combined_25_spread -> cb25s
+    m: "cb" + m.removeprefix("combined_").replace("_spread", "s").replace("_ur", "ur")
+    for m in settings.CombinedMeasure.__args__
+}  # combined_25 -> cb25, combined_25_spread -> cb25s, combined_25_ur -> cb25ur
 _OVERRIDE_FLAG_TO_FIELD = {
     "--level": "level",
     "--version": "version",
@@ -539,6 +540,12 @@ def _derive_runtime_values(cfg: dict, default_distance_additive, default_distanc
                     "settled_area": dict(cfg["settled_area"]),
                 }
             )
+            # only where the calibration has them (combined_25_ur): each country's own r10k, before the
+            # rule, and the rural cut's fringe width (km) by country (its near-town land: paths.rural_keep)
+            if row.get("by_country"):
+                kwargs["radius_by_country"] = dict(row["by_country"])
+            if row.get("rural_fringe_km"):
+                kwargs["rural_fringe_km"] = dict(row["rural_fringe_km"])
         derived["calculate_buffer_kwargs"] = kwargs
 
     return derived

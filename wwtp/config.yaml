@@ -460,7 +460,7 @@ create_voronoi:
     combined_footprint_weight: {
       combined_10: 0.1, combined_20: 0.2, combined_25: 0.25, combined_30: 0.3, combined_40: 0.4,
       combined_50: 0.5, combined_60: 0.6, combined_70: 0.7, combined_75: 0.75, combined_80: 0.8,
-      combined_90: 0.9, combined_25_spread: 0.25
+      combined_90: 0.9, combined_25_spread: 0.25, combined_25_ur: 0.25
     }
   # Factor on every plant size of a country (reported or estimated), per size_measure:
   #   k = connected people (connected_share x people of the 2022 raster) / sum of its plant sizes,
@@ -738,6 +738,26 @@ create_voronoi:
       'TZ': 5.03, 'UA': 2.25, 'UG': 0.51, 'US': 2.49, 'UZ': 1.93, 'VE': 10.00, 'VN': 1.61, 'YE': 10.00,
       'ZA': 2.71, 'ZW': 0.47
     }
+    # combined_25_ur: the sizes of combined_25, so its scale
+    combined_25_ur: {
+      'AE': 10.00, 'AF': 2.91, 'AL': 2.00, 'AM': 0.10, 'AT': 0.77, 'AU': 1.05, 'AZ': 10.00, 'BA': 3.89,
+      'BD': 0.10, 'BE': 1.54, 'BF': 0.53, 'BG': 1.09, 'BH': 10.00, 'BR': 2.39, 'BT': 0.76, 'BW': 0.10,
+      'BY': 0.54, 'BZ': 0.16, 'CA': 0.46, 'CD': 6.90, 'CH': 0.95, 'CI': 10.00, 'CL': 10.00, 'CN': 1.29,
+      'CO': 2.46, 'CR': 1.30, 'CU': 6.53, 'CV': 0.11, 'CY': 1.15, 'CZ': 1.09, 'DE': 0.92, 'DK': 1.08,
+      'DO': 9.44, 'DZ': 6.61, 'EC': 10.00, 'EE': 1.11, 'EG': 3.80, 'ES': 0.86, 'ET': 1.81, 'FI': 0.84,
+      'FJ': 4.31, 'FR': 1.01, 'GB': 1.43, 'GE': 10.00, 'GH': 2.20, 'GM': 0.33, 'GR': 1.13, 'HR': 0.71,
+      'HU': 0.91, 'IE': 0.73, 'IL': 4.18, 'IN': 0.39, 'IQ': 2.86, 'IR': 3.55, 'IT': 0.78, 'JM': 4.35,
+      'JO': 6.50, 'JP': 1.60, 'KE': 1.91, 'KG': 4.09, 'KH': 6.13, 'KN': 0.34, 'KR': 10.00, 'KW': 10.00,
+      'KZ': 2.24, 'LA': 0.12, 'LB': 6.38, 'LS': 0.10, 'LT': 1.30, 'LU': 1.18, 'LV': 1.90, 'LY': 2.58,
+      'MA': 2.58, 'MC': 0.55, 'MD': 0.72, 'ME': 1.11, 'MG': 10.00, 'MK': 0.79, 'ML': 6.29, 'MM': 0.61,
+      'MN': 6.35, 'MT': 0.86, 'MU': 4.00, 'MX': 3.19, 'MY': 2.19, 'MZ': 6.45, 'NE': 1.54, 'NG': 10.00,
+      'NL': 1.09, 'NO': 0.67, 'NP': 0.10, 'NZ': 5.35, 'OM': 2.80, 'PA': 10.00, 'PE': 1.34, 'PG': 10.00,
+      'PH': 6.44, 'PL': 0.92, 'PT': 0.86, 'PY': 1.07, 'QA': 7.43, 'RO': 1.29, 'RS': 1.67, 'RU': 1.83,
+      'SA': 7.07, 'SE': 1.08, 'SG': 10.00, 'SI': 10.00, 'SK': 1.22, 'SL': 5.67, 'SN': 4.13, 'SV': 3.49,
+      'SZ': 0.99, 'TD': 5.27, 'TG': 1.60, 'TH': 0.10, 'TN': 5.64, 'TO': 0.10, 'TR': 5.22, 'TT': 9.32,
+      'TZ': 5.03, 'UA': 2.25, 'UG': 0.51, 'US': 1.67, 'UZ': 1.93, 'VE': 10.00, 'VN': 1.61, 'YE': 10.00,
+      'ZA': 1.87, 'ZW': 0.47
+    }
     # combined_25_spread: the sizes of combined_25, so its scale
     combined_25_spread: {
       'AE': 10.00, 'AF': 2.91, 'AL': 2.00, 'AM': 0.10, 'AT': 0.77, 'AU': 1.05, 'AZ': 10.00, 'BA': 3.89,
@@ -827,6 +847,50 @@ create_voronoi:
       radius_exponent: 0.3
       radius_at_10k_people_km: 3.75
       by_connection: {intercept: 1.077, slope: 0.212, spread_slope: 0.220, max_km: 8.0}
+    # combined_25 with each country's own radius from JMP urban and a cut of the rural land (Eren, 9 Dec 2026;
+    # wwtp.calibration.urban_rural, method country_trim, smod ranking; run of 9 Dec on the cluster's histograms,
+    # ur_country_radius.yaml):
+    #   by_country: r10k (km) at which the country's urban people are served as JMP's urban share
+    #     (san_sew_sm_u; without JMP's urban and rural values its total share), at most 8 km (the cap of the
+    #     rules); countries not listed (no JMP value, or the needed r10k outside 0.01-200 km) take by_connection,
+    #     the rule of combined_25_spread
+    #   rural_fringe_km: where that radius serves more of the country's rural people than JMP's rural share
+    #     (san_sew_sm_r), a service area keeps only the urban 1 km cells, the cells within this many km of
+    #     them (paths.rural_keep: python -m wwtp.calibration.urban_rural masks) and the plant's own disc of the
+    #     width; the width serves JMP's rural share. Countries served too few rural people are not cut.
+    # On the stand-in (US, GB, NL, IE catchments, paired bootstrap against combined_25_spread's rule): per plant
+    # x1.331 against x1.411, better in every sample; Ireland x1.447 -> x1.205, US x1.561 -> x1.483, GB and NL
+    # unchanged. JMP itself cannot test it (its values are set from JMP).
+    combined_25_ur:
+      radius_exponent: 0.3
+      radius_at_10k_people_km: 3.75
+      by_connection: {intercept: 1.077, slope: 0.212, spread_slope: 0.220, max_km: 8.0}
+      by_country: {
+        'AF': 1.807, 'AL': 2.925, 'AT': 8.000, 'AU': 8.000, 'AZ': 8.000, 'BA': 4.607, 'BD': 0.177, 'BE': 4.009,
+        'BF': 1.158, 'BG': 4.515, 'BH': 3.743, 'BR': 2.831, 'BT': 1.151, 'BW': 2.581, 'BY': 6.617, 'BZ': 7.433,
+        'CA': 8.000, 'CD': 0.810, 'CH': 8.000, 'CI': 1.093, 'CN': 3.516, 'CO': 1.009, 'CR': 1.561, 'CU': 2.414,
+        'CV': 1.225, 'CY': 7.726, 'CZ': 5.731, 'DE': 7.724, 'DK': 7.234, 'DO': 1.737, 'DZ': 5.635, 'EC': 2.980,
+        'EE': 8.000, 'EG': 1.556, 'ES': 4.529, 'ET': 0.882, 'FI': 8.000, 'FJ': 2.350, 'FR': 4.609, 'GB': 6.993,
+        'GH': 0.955, 'GM': 0.965, 'GR': 8.000, 'HR': 3.978, 'HU': 4.578, 'IE': 3.409, 'IL': 6.479, 'IN': 1.605,
+        'IQ': 2.215, 'IR': 2.890, 'IT': 3.307, 'JM': 1.645, 'JO': 6.801, 'JP': 3.390, 'KE': 1.614, 'KG': 6.439,
+        'KH': 3.836, 'KN': 1.906, 'KZ': 4.457, 'LA': 2.481, 'LB': 3.228, 'LS': 0.713, 'LT': 8.000, 'LU': 7.337,
+        'LV': 8.000, 'LY': 3.048, 'MA': 5.321, 'MC': 2.046, 'MD': 4.195, 'ME': 5.161, 'MG': 2.845, 'MK': 3.956,
+        'ML': 0.915, 'MM': 2.854, 'MN': 3.528, 'MT': 6.257, 'MU': 2.464, 'MX': 4.323, 'MY': 8.000, 'MZ': 3.075,
+        'NE': 1.568, 'NG': 8.000, 'NL': 5.746, 'NO': 5.006, 'NP': 0.286, 'NZ': 8.000, 'OM': 4.094, 'PA': 2.853,
+        'PE': 3.700, 'PG': 8.000, 'PH': 0.794, 'PL': 5.227, 'PT': 4.636, 'PY': 4.513, 'RO': 5.970, 'RS': 3.089,
+        'RU': 4.085, 'SA': 7.681, 'SE': 6.586, 'SG': 5.107, 'SK': 3.981, 'SL': 0.768, 'SN': 1.478, 'SV': 2.945,
+        'SZ': 3.369, 'TD': 8.000, 'TG': 0.678, 'TH': 2.589, 'TN': 8.000, 'TO': 7.756, 'TR': 4.497, 'TT': 3.250,
+        'TZ': 1.011, 'UA': 6.806, 'UG': 0.754, 'US': 7.523, 'UZ': 3.078, 'VE': 5.044, 'VN': 1.711, 'ZA': 4.818,
+        'ZW': 1.465
+      }
+      rural_fringe_km: {
+        'AM': 0.10, 'AZ': 1.83, 'BF': 0.52, 'BR': 1.48, 'BW': 0.65, 'BY': 2.14, 'BZ': 0.66, 'CL': 1.54,
+        'CV': 0.10, 'CY': 0.91, 'DE': 4.02, 'GB': 7.87, 'GR': 2.77, 'IN': 0.95, 'IQ': 1.79, 'IR': 0.50,
+        'JO': 0.74, 'KE': 0.60, 'KG': 0.75, 'KH': 5.30, 'KZ': 0.55, 'LU': 1.33, 'MA': 0.50, 'MD': 0.73,
+        'MK': 1.51, 'ML': 0.10, 'MN': 0.88, 'MU': 1.22, 'MZ': 0.56, 'OM': 0.80, 'PG': 2.34, 'PY': 0.10,
+        'RS': 2.77, 'RU': 7.07, 'SN': 0.86, 'SV': 0.56, 'SZ': 3.25, 'TD': 6.73, 'TH': 1.38, 'TN': 1.35,
+        'TO': 0.53, 'UA': 0.57, 'US': 2.49, 'UZ': 0.61, 'YE': 1.81, 'ZA': 0.62, 'ZW': 0.55
+      }
   # The radius at 10,000 people by country (by_connection; without it radius_at_10k_people_km everywhere):
   #   r10k_km = min(max_km, exp(intercept + slope * logit(C) + spread_slope * log(S))), C = connected_share
   #   and S = settled_area of the plant's country (spread_slope 0: no S term); countries without
@@ -918,6 +982,8 @@ create_voronoi:
     buffers_dir: '{data_dir}/buffers/v{version}/lvl{level}/bf{buffer}'
     voronoi_dir: '{data_dir}/voronoi_layers/v{version}/lvl{level}/bf{buffer}/{weight_type}'
     cities: '{data_dir}/cities.csv'
+    # near-town land of the countries of radius_calibration[size_measure].rural_fringe_km (urban_rural masks)
+    rural_keep: '{data_dir}/calibration/urban_rural/near_town.gpkg'
     overture: null
     overture_s3_url: null
 
@@ -1697,6 +1763,7 @@ find_unconnected_industrial_areas:
     watershed: null
     buffers_dir: null
     voronoi_dir: null
+    rural_keep: null
     overture: null
     overture_s3_url: null
     industrial_merged_filepath: null
@@ -2377,7 +2444,14 @@ urban_rural:
   # total_trim, joint_trim: the reach of total or joint; where it serves more of a country's rural people
   # than JMP reports, rural cells served only within a fringe width solved for that country (as k is
   # solved from JMP's total); elsewhere untouched
-  fit_methods: ['total', 'urban', 'joint', 'two_reach', 'fringe', 'total_trim', 'joint_trim']
+  # country: each country's own r10k from JMP urban (total without the split), cap_km; country_trim: with the
+  # trim (the service areas of create_voronoi.radius_calibration.combined_25_ur, Eren 9 Dec 2026)
+  fit_methods: ['total', 'urban', 'joint', 'two_reach', 'fringe', 'total_trim', 'joint_trim', 'country', 'country_trim']
+  # the per-country r10k and fringe widths fit writes (ur_country_radius.csv / .yaml): this method, ranking
+  country_method: 'country_trim'
+  country_ranking: 'smod'
+  # masks: the near-town land of the countries of create_voronoi.radius_calibration[mask_size_measure].rural_fringe_km
+  mask_size_measure: 'combined_25_ur'
   fit_grid_km: {start: 0.01, stop: 200.0, count: 500}   # threshold radii searched for the needed r10k
   fringe_grid_km: {start: 0.1, stop: 50.0, count: 300}  # fringe widths searched (up to the last fringe edge)
   fringe_cap_km: 50.0         # largest predicted fringe width
@@ -2402,6 +2476,7 @@ urban_rural:
     jmp: '{data_dir}/calibration/connection_radius/references/jmp_household.xlsx'
     smod_dir: '{data_dir}/calibration/urban_rural/ghs_smod'
     output_dir: '{data_dir}/calibration/urban_rural'
+    near_town: '{data_dir}/calibration/urban_rural/near_town.gpkg'   # masks; create_voronoi.paths.rural_keep
 
 # Figure 1 (figures/fig1/): HeiGIT vs reference plants per country / HydroBASINS
 # unit, and the served-population cartogram. Scripts read these through
@@ -2556,7 +2631,7 @@ workflow:
   # these approaches, the configured variant's other settings unchanged. Reported, footprint and combined
   # sizes side by side (Eren, 20 Nov 2026); combined_25: the weight the calibration found best.
   size_measure_layers:
-    size_measures: ['reported', 'footprint', 'combined_25', 'combined_25_spread']
+    size_measures: ['reported', 'footprint', 'combined_25', 'combined_25_spread', 'combined_25_ur']
     approaches: ['1']
   resources:
     combine_locations: {threads: 4, mem_mb: 65536, runtime: 2880}
@@ -2606,6 +2681,7 @@ workflow:
     connection_radius_plant_check: {threads: 16, mem_mb: 196608, runtime: 2880}
     # one size measure: about a twelfth of connection_radius_curves' nearest-plant work
     urban_rural_histograms: {threads: 16, mem_mb: 196608, runtime: 1440}
+    urban_rural_masks: {threads: 16, mem_mb: 196608, runtime: 720}
   paths:
     data_dir: null
     log_dir: '{data_dir}/workflow/logs'

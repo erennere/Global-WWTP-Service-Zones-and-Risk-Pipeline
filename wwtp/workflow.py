@@ -341,8 +341,21 @@ def sizing_params(variant):
             "connected_share": digest(kwargs["connected_share"]),
             "settled_area": digest(kwargs["settled_area"]),
         }
+        # only where set, so that the signature of the other variants stays as it was
+        if kwargs.get("radius_by_country"):
+            signature["by_country"] = digest(kwargs["radius_by_country"])
+        if kwargs.get("rural_fringe_km"):
+            signature["rural_fringe_km"] = digest(kwargs["rural_fringe_km"])
         params["radius"] = json.dumps(signature, sort_keys=True)
     return params
+
+
+def rural_keep_inputs(variant, section="create_voronoi"):
+    """The near-town land (urban_rural masks) for a variant whose radius calibration has a rural cut; else []."""
+    if not variant.dynamic_buffering:
+        return []
+    cfg = config(section, variant)
+    return [cfg["paths"]["rural_keep"]] if cfg["calculate_buffer_kwargs"].get("rural_fringe_km") else []
 
 
 def settings_params(section, *keys):

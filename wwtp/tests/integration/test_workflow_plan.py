@@ -1,5 +1,6 @@
 """What `snakemake -n` plans: each target only its part, one-time stages only when named."""
 
+import json
 import os
 import subprocess
 import sys
@@ -143,6 +144,15 @@ def test_a_new_plant_size_reruns_the_sized_service_areas_and_the_curves(work):
     rigid = [v for v in wf.sweep_variants() if not v.dynamic_buffering]
     assert {tuple(wf.sizing_params(v)) for v in rigid if v.weight_method == "size"} == {("sizes",)}
     assert {tuple(wf.sizing_params(v)) for v in rigid if v.weight_method != "size"} == {()}
+    # the per-country radius and the rural cut only enter where set: the other variants' params stay as they were
+    released = [v for v in wf.size_measure_variants() if v.size_measure == "combined_25_spread"][0]
+    assert set(json.loads(wf.sizing_params(released)["radius"])) == {
+        "exponent", "r10k", "by_connection", "connected_share", "settled_area"
+    }
+    ur = [v for v in wf.size_measure_variants() if v.size_measure == "combined_25_ur"][0]
+    assert {"by_country", "rural_fringe_km"} <= set(json.loads(wf.sizing_params(ur)["radius"]))
+    assert wf.rural_keep_inputs(ur) == [wf.config("create_voronoi", ur)["paths"]["rural_keep"]]
+    assert wf.rural_keep_inputs(released) == [] and wf.rural_keep_inputs(wf.default_variant()) == []
     before = wf.settings_params("connection_radius", "footprint_to_people", "year")
     assert before == wf.settings_params("connection_radius", "footprint_to_people", "year")
     assert before != wf.settings_params("connection_radius", "year")
@@ -354,3 +364,25 @@ def test_after_the_patched_release_the_check_takes_the_validation_with_it(work):
     result, jobs = _plan(work, "outfall_area_check", "--rerun-triggers", "mtime")
     assert result.returncode == 0, result.stderr[-2000:]
     assert jobs == {"hydrography90m", "discharge_validation", "outfall_area_check"}
+
+
+def test_the_layer_with_the_rural_cut_waits_for_its_near_town_land(work):
+    """size_measure_validation makes every size-measure layer; the one with the rural cut (combined_25_ur) only
+    after urban_rural masks."""
+    result, jobs = _plan(work, "size_measure_validation")
+    assert result.returncode == 0, result.stderr[-2000:]
+    kinds = {_kind(job) for job in jobs}
+    assert {"urban_rural_masks", "size_measure_validation", "sweep_validation_references", "add_pop"} <= kinds
+    assert any(job.startswith("create_voronoi__") and "cb25ur" in job for job in jobs)
+    assert not kinds & (RISK | FIGURES | {"sweep_validation", "urban_rural_histograms"})
+    result, jobs = _plan(work, "size_measure_layers", "--forceall", "--dag")
+    assert result.returncode == 0, result.stderr[-2000:]
+    edges = [line for line in result.stdout.splitlines() if "->" in line]
+    labels = dict(
+        (line.split("[")[0].strip(), line.split('label = "')[1].split('"')[0])
+        for line in result.stdout.splitlines()
+        if 'label = "' in line
+    )
+    masks = {k for k, v in labels.items() if v == "urban_rural_masks"}
+    cut = {k for k, v in labels.items() if v.startswith("create_voronoi__") and "cb25ur" in v}
+    assert masks and cut and any(line.split("->")[0].strip() in masks and line.split("->")[1].strip().rstrip(";") in cut for line in edges)

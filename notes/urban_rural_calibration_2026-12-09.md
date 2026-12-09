@@ -147,6 +147,32 @@ with JMP's split whose served rural share exceeds JMP's, the circle intersected 
 by g) union (plant buffered by g) for the rural cells, g from the fit output (`ur_fit_countries.csv`,
 method joint_trim, `fringe_km`). Countries without the split or served too little keep the circle.
 
+## Built into the pipeline (9 Dec, evening; Eren: "do these but dont add new plants for mexico")
+Eren chose the per-country radius with the rural cut (fit method `country_trim`): it beat `joint_trim`
+on the catchments (x1.331 against x1.369; Ireland x1.205, US x1.483) and lowers the SDG 6.3.1 error
+(10.71 -> 9.99 pp), which is not fitted. No Mexican plants added (CONAGUA's inventory is a separate data
+fix, not done).
+
+- Size measure `combined_25_ur` (path token `cb25ur`): the sizes and national scale of combined_25;
+  `radius_calibration.combined_25_ur.by_country` = each country's r10k at which its urban people are served
+  as JMP urban (JMP total without the split), capped at 8 km (121 countries; 9 outside the grid take
+  `by_connection`, the rule of combined_25_spread); `rural_fringe_km` = the trim width of the 47 countries
+  whose circles serve more rural people than JMP rural. Values from the fit of the cluster histograms of
+  9 Dec (`ur_country_radius.yaml`; the cluster fit writes it again).
+- `python -m wwtp.calibration.urban_rural masks` (rule `urban_rural_masks`): per cut country the urban
+  1 km blocks (smod ranking, JMP's urban share of the people) and every block whose centre lies within the
+  width of an urban block's centre, polygons in `calibration/urban_rural/near_town.gpkg` (layer near_town,
+  columns iso2, fringe_km); `near_town_status.csv` with the rural share of the people the land keeps.
+- create_voronoi (`service_areas/rural.py`): in a cut country every service area is limited to that land
+  and the disc of the width around its plant, after the circle. It stops when the land is missing or was
+  made for other widths (stale masks). Other size measures unchanged (their rule params and inputs too).
+- Pipeline check: `snakemake size_measure_validation` scores every size-measure layer (approach 1, level
+  6) against the released one (combined_25_spread) with the sweep validation: per plant GB, NL, US
+  catchments (and HydroWASTE / UWWTD), per country JMP, Eurostat, OECD; `data/sensitivity/
+  sweep_validation/size_measures/results.zip`. JMP is not an independent test of combined_25_ur (its values
+  come from JMP); the catchments and Eurostat / OECD are.
+- The release stays on combined_25_spread until that check is back (release_export.size_measure).
+
 ## Found on the way
 
 - Since 1 Dec (3077e68, discharge validation) `connection_radius.paths.validation_dir` resolved to

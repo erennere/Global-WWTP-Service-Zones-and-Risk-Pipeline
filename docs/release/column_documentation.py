@@ -46,6 +46,8 @@ MEASURES = {
     "GB, the Netherlands and Ireland); a plant with only one of the two uses that one",
     "combined_25_spread": "the sizes of combined_25 (reported<sup>0.75</sup> &times; estimate<sup>0.25</sup> for a "
     "plant with both, otherwise the one there is), with the radius rule that also follows the settled area",
+    "combined_25_ur": "the sizes of combined_25, with each country's own radius from JMP's urban share and, where the "
+    "circles serve more rural people than JMP reports, service areas cut to the land near towns and around the plant",
 } | {
     f"combined_{w}": f"for a plant with both: reported<sup>{1 - int(w) / 100:g}</sup> &times; "
     f"estimate<sup>{int(w) / 100:g}</sup>; otherwise the one there is"

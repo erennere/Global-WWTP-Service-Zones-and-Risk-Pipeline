@@ -289,6 +289,12 @@ def run_voronoi_approach(
         f"Approach {approach_id}: Running Voronoi generation (scale_weights={scale_weights}, only_round={only_round})"
     )
 
+    # the rural cut (radius_calibration.<measure>.rural_fringe_km): the near-town land of its countries
+    from .service_areas.rural import load_rural_keep
+
+    rural_fringe = (calc_buffer_kwargs or {}).get("rural_fringe_km") or {}
+    rural_keep = load_rural_keep(cfg["paths"].get("rural_keep"), rural_fringe) if rural_fringe else None
+
     orchestrate_result = orchestrate_voronoi_weights(
         gdf,
         buffer_id_col,
@@ -316,6 +322,7 @@ def run_voronoi_approach(
         site_country_col=site_country_col,
         country_boundary_col=country_boundary_col,
         site_id_col=site_id_col,
+        rural_keep=rural_keep,
     )
 
     if isinstance(orchestrate_result, bool):

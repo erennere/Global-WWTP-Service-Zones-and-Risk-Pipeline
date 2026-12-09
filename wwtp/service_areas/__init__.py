@@ -47,6 +47,7 @@ from .solver import (
     voronoi_worker,
 )
 from .orchestrate import orchestrate_voronoi_weights
+from .rural import apply_rural_cut, load_rural_keep, rural_cut_for
 
 __all__ = [
     "LAGOON_COLUMN",
@@ -58,6 +59,9 @@ __all__ = [
     "detected_footprint",
     "service_radius_m",
     "calculate_buffer",
+    "apply_rural_cut",
+    "load_rural_keep",
+    "rural_cut_for",
     "normalize_plane",
     "auto_weight_scale",
     "default_distance_additive",

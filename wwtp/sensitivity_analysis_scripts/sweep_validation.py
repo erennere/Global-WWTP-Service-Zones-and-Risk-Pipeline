@@ -80,6 +80,7 @@ import os
 import re
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 
 import geopandas as gpd
 import numpy as np
@@ -130,36 +131,52 @@ def uses_reported_sizes(variant):
     return variant.size_measure == "reported" and (variant.dynamic_buffering or variant.weight_method == "size")
 
 
-def candidates():
-    """Every sweep variant with every approach it builds; approach 0 only at the configured level."""
+def candidates(kind="sweep"):
+    """Every sweep variant with every approach it builds; approach 0 only at the configured level.
+
+    ``kind`` "size_measures": instead the configured variant with each size measure of
+    ``workflow.size_measure_layers`` (its approaches), against the released layer (release_export's size
+    measure and approach) as the configured candidate.
+    """
     default = workflow.default_variant()
     default_approach = workflow.figure_approach(default)
+    if kind == "size_measures":
+        release = workflow.release_variant()
+        default, default_approach = replace(default, dynamic_buffering=True, size_measure=release.size_measure), str(
+            workflow.config("release_export")["approach"]
+        )
+        pairs = [
+            (variant, str(approach))
+            for variant in workflow.size_measure_variants()
+            for approach in workflow.config("workflow")["size_measure_layers"]["approaches"]
+        ]
+    else:
+        pairs = [(variant, approach) for variant in workflow.sweep_variants() for approach in workflow.approaches(variant)]
     rows = []
-    for variant in workflow.sweep_variants():
-        for approach in workflow.approaches(variant):
-            if approach == "0" and variant.level != default.level:
-                continue  # the same layer as at the configured level (workflow.approach0_source)
-            rows.append(
-                {
-                    "candidate": f"{variant.tag}__a{approach}",
-                    "level": variant.level if approach != "0" else "any",
-                    "approach": approach,
-                    "buffer": "size" if variant.dynamic_buffering else variant.buffer,
-                    "size_measure": variant.size_measure if variant.dynamic_buffering else "",
-                    "weight_method": variant.weight_method,
-                    "weight_func": variant.weight_func or "none",
-                    "uses_reported_sizes": uses_reported_sizes(variant),
-                    # its radius scale was calibrated on the JMP shares (radius_calibration.by_connection)
-                    "radius_by_connection": variant.dynamic_buffering
-                    and workflow.config("create_voronoi", variant)["calculate_buffer_kwargs"]["radius_by_connection"]
-                    is not None,
-                    "configured": variant == default and approach == default_approach,
-                    "path": workflow.population_layer(variant, approach),
-                }
-            )
+    for variant, approach in pairs:
+        if approach == "0" and variant.level != default.level:
+            continue  # the same layer as at the configured level (workflow.approach0_source)
+        rows.append(
+            {
+                "candidate": f"{variant.tag}__a{approach}",
+                "level": variant.level if approach != "0" else "any",
+                "approach": approach,
+                "buffer": "size" if variant.dynamic_buffering else variant.buffer,
+                "size_measure": variant.size_measure if variant.dynamic_buffering else "",
+                "weight_method": variant.weight_method,
+                "weight_func": variant.weight_func or "none",
+                "uses_reported_sizes": uses_reported_sizes(variant),
+                # its radius scale was calibrated on the JMP shares (radius_calibration.by_connection)
+                "radius_by_connection": variant.dynamic_buffering
+                and workflow.config("create_voronoi", variant)["calculate_buffer_kwargs"]["radius_by_connection"]
+                is not None,
+                "configured": variant == default and approach == default_approach,
+                "path": workflow.population_layer(variant, approach),
+            }
+        )
     table = pd.DataFrame(rows)
     if table["configured"].sum() != 1:
-        raise ValueError("the configured variant and approach must be exactly one candidate of the sweep")
+        raise ValueError(f"the configured variant and approach must be exactly one candidate of the {kind} set")
     return table
 
 
@@ -769,11 +786,12 @@ def summary_markdown(choice, scores, nat_scores, regions, decision, weights, con
     return "\n".join(lines)
 
 
-def score_all(cfg):
-    """Score every candidate and choose (outputs in the module docstring)."""
-    out_dir = cfg["paths"]["output_dir"]
+def score_all(cfg, kind="sweep"):
+    """Score every candidate and choose (outputs in the module docstring; ``kind`` "size_measures": the
+    size-measure layers against the released one, in output_dir/size_measures)."""
+    out_dir = cfg["paths"]["output_dir"] if kind == "sweep" else os.path.join(cfg["paths"]["output_dir"], kind)
     units, matches, catchments, national = read_references(cfg)
-    cands = candidates()
+    cands = candidates(kind)
     absent = cands.loc[~cands["path"].map(os.path.exists), "path"].to_list()
     if absent:
         raise FileNotFoundError(f"{len(absent)} population layers missing, e.g. {absent[:3]}")
@@ -834,12 +852,16 @@ def score_all(cfg):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=["references", "score"])
+    parser.add_argument(
+        "--set", dest="kind", choices=["sweep", "size_measures"], default="sweep",
+        help="score: the sweep grid (default) or the size-measure layers against the released layer",
+    )  # fmt: skip
     args = parser.parse_args(argv)
     cfg = load_config(script_name="sweep_validation")
     if args.command == "references":
         build_references(cfg)
     else:
-        score_all(cfg)
+        score_all(cfg, args.kind)
 
 
 if __name__ == "__main__":

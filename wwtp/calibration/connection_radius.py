@@ -117,11 +117,13 @@ def raster_for_year(iso2, tif_dir, year):
     return matches[0] if matches else None
 
 
-def aggregate_cells(path, factor):
-    """People per block of ``factor`` x ``factor`` raster cells and the blocks' centre lon/lat.
+def block_grid(path, factor):
+    """People per block of ``factor`` x ``factor`` raster cells on the whole raster, the blocks' centre lon
+    (per column) and lat (per row), and the blocks' transform.
 
     Nodata, NaN and negative values count as 0. The raster is read in strips, so a country's 100 m
-    raster never sits in memory whole. Only blocks with people are returned.
+    raster never sits in memory whole. A block cut by the raster's edge keeps the full block size in the
+    transform.
     """
     with rasterio.open(path) as src:
         if src.crs is None or not src.crs.is_geographic:
@@ -143,6 +145,16 @@ def aggregate_cells(path, factor):
     row_height = np.minimum(factor, height - np.arange(n_rows) * factor)
     lon = transform.c + (np.arange(n_cols) * factor + col_width / 2.0) * transform.a
     lat = transform.f + (np.arange(n_rows) * factor + row_height / 2.0) * transform.e
+    block_transform = rasterio.Affine(transform.a * factor, 0.0, transform.c, 0.0, transform.e * factor, transform.f)
+    return sums, lon, lat, block_transform
+
+
+def aggregate_cells(path, factor):
+    """People per block of ``factor`` x ``factor`` raster cells and the blocks' centre lon/lat.
+
+    Nodata, NaN and negative values count as 0 (``block_grid``). Only blocks with people are returned.
+    """
+    sums, lon, lat, _ = block_grid(path, factor)
     r_idx, c_idx = np.nonzero(sums)
     return lon[c_idx], lat[r_idx], sums[r_idx, c_idx]
 

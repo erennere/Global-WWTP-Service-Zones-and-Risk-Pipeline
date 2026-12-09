@@ -235,7 +235,7 @@ def test_references_and_choice_end_to_end(tmp_path, monkeypatch):
             "path": [str(bad), str(good)],
         }
     )
-    monkeypatch.setattr(sv, "candidates", lambda: cands)
+    monkeypatch.setattr(sv, "candidates", lambda kind="sweep": cands)
     monkeypatch.setattr(sv, "configured_layer", lambda: str(bad))
 
     sv.build_references(cfg)
@@ -356,3 +356,14 @@ def test_candidates_cover_the_sweep_once_per_approach_0(monkeypatch):
     assert conf["radius_by_connection"] and not cands.loc[cands["buffer"] != "size", "radius_by_connection"].any()
     rigid = cands[(cands["buffer"] != "size") & (cands["weight_method"] != "size")]
     assert not rigid["uses_reported_sizes"].any()
+
+
+def test_the_size_measure_set_scores_each_size_layer_against_the_released_one():
+    cands = sv.candidates("size_measures")
+    measures = workflow.config("workflow")["size_measure_layers"]["size_measures"]
+    approaches = [str(a) for a in workflow.config("workflow")["size_measure_layers"]["approaches"]]
+    assert sorted(cands["size_measure"]) == sorted(m for m in measures for _ in approaches)
+    conf = cands[cands["configured"]].iloc[0]
+    assert conf["size_measure"] == workflow.config("release_export")["size_measure"]
+    assert conf["approach"] == str(workflow.config("release_export")["approach"])
+    assert "combined_25_ur" in set(cands["size_measure"]) and cands["path"].str.contains("cb25ur").any()

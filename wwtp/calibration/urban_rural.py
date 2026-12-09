@@ -49,8 +49,29 @@ Methods of ``fit``: per country the r10k it needs (divided by k ** e, k the nati
                 served share = JMP rural (log g = a + b logit(C rural) + c log(A)). A town's plant thus serves
                 the peri-urban fringe on every side of the town, not only the rural cells near the plant
                 (two_reach measures the rural reach from the plant), and a village plant its village.
+    total_trim, joint_trim
+                the r10k of total or joint; where it serves more of a country's rural people than JMP
+                reports, rural cells are served only within a fringe width solved for that country from JMP
+                rural (as k is solved from JMP total); elsewhere every cell of the circle
+    country     no rule: each country's own r10k from JMP urban (JMP total without the split), capped at
+                ``cap_km``; the released rule where that r10k lies outside the grid (``fit_grid_km``)
+    country_trim
+                country, with the trim of total_trim (the calibration of the service areas of
+                create_voronoi.radius_calibration.combined_25_ur, Eren 9 Dec 2026)
 
-Countries without JMP's urban and rural values use the total in every method.
+Countries without JMP's urban and rural values use the total in every method. ``country`` and the trims
+set values per country from JMP, so JMP cannot test them; the real catchments and the census localities
+can (``ur_fit_plants.csv``, ``ur_fit_districts.csv``).
+
+``fit`` also writes the per-country r10k and fringe width of ``country_method`` (ranking ``country_ranking``):
+ur_country_radius.csv, and ur_country_radius.yaml in the form of create_voronoi.radius_calibration
+(``by_country``, ``rural_fringe_km``).
+
+    masks       per country of create_voronoi.radius_calibration[mask_size_measure].rural_fringe_km: the
+                land a rural service area may keep, the urban cells (ranking ``country_ranking``, JMP's urban
+                share of the people) and every 1 km block whose centre lies within the fringe width of an
+                urban cell's centre, as polygons (paths.near_town; near_town_status.csv). create_voronoi
+                adds the plant's own disc of that width.
 """
 
 from __future__ import annotations
@@ -74,8 +95,10 @@ from ..pop_validation_scripts.national_data import source_path
 from ..starter import load_config
 from ..utils import atomic_output, configure_logging, get_iso_codes, requests_session_with_retries
 from .connection_radius import (
+    EARTH_RADIUS_M,
     aggregate_cells,
     block_area_km2,
+    block_grid,
     fit_linear,
     load_plants,
     logit,
@@ -102,7 +125,7 @@ RESULT_FILES = (
     "reference_table.csv",
 )
 RANKINGS = ("density", "smod")
-METHODS = ("total", "urban", "joint", "two_reach", "fringe", "total_trim", "joint_trim")
+METHODS = ("total", "urban", "joint", "two_reach", "fringe", "total_trim", "joint_trim", "country", "country_trim")
 
 
 # --------------------------------------------------------------------------- #
@@ -678,6 +701,22 @@ FRINGE_METHODS = ("fringe",)
 # countries where that reach serves more of the rural people than JMP reports (as k is set from JMP's total)
 TRIM_METHODS = {"total_trim": "total", "joint_trim": "joint"}
 METHOD_PARTS.update({name: METHOD_PARTS[base] for name, base in TRIM_METHODS.items()})
+# no rule: each country's own r10k from JMP (urban, else total); True: with the trim
+COUNTRY_METHODS = {"country": False, "country_trim": True}
+
+
+def country_reach(t, fallback, cap):
+    """Each country's own r10k (urban served share = JMP urban; JMP total without the split), at most ``cap``.
+
+    ``fallback`` (one value per row) where the needed r10k lies outside the grid. Also returns where each
+    value comes from: ``jmp_urban``, ``jmp_total`` or ``rule``.
+    """
+    split = t["has_split"].to_numpy(dtype=bool)
+    own = np.where(split, t["needed_urban"].to_numpy(dtype=float), t["needed_total"].to_numpy(dtype=float))
+    inside = np.where(split, t["inside_urban"].to_numpy(dtype=bool), t["inside_total"].to_numpy(dtype=bool))
+    r10k = np.where(inside, np.minimum(own, cap), np.asarray(fallback, dtype=float))
+    source = np.where(inside, np.where(split, "jmp_urban", "jmp_total"), "rule")
+    return r10k, source
 
 
 def trim_width(t, meta, r10k, fringe_grid):
@@ -729,18 +768,34 @@ def served_shares(t, meta, r_urban, r_rural, fringe_km):
         return su / pu, np.where(pr > 0, sr / pr, np.nan), (su + sr) / (pu + pr)
 
 
-def fit_methods(t, meta, methods, cap, fringe_cap, fringe_grid=None):
+def fit_methods(t, meta, methods, cap, fringe_cap, fringe_grid=None, fallback=None):
     """Per method: coefficients on all countries and the served shares with each SDG region left out.
 
-    Trim methods (``TRIM_METHODS``) need ``fringe_grid``: their widths are solved per country, with the
-    left-out reach for the left-out shares and with the reach fitted on all countries for ``fringe_km``.
+    Trim methods (``TRIM_METHODS``, ``country_trim``) need ``fringe_grid``: their widths are solved per
+    country, with the left-out reach for the left-out shares and with the reach fitted on all countries for
+    ``fringe_km``. ``COUNTRY_METHODS`` need ``fallback``, the r10k of each row where its own one is outside
+    the grid; their values are each country's own, so the left-out values are the same.
     """
-    if any(m in TRIM_METHODS for m in methods) and fringe_grid is None:
+    if any(m in TRIM_METHODS or COUNTRY_METHODS.get(m) for m in methods) and fringe_grid is None:
         raise ValueError("trim methods need the fringe grid")
+    if any(m in COUNTRY_METHODS for m in methods) and fallback is None:
+        raise ValueError("country methods need the fallback r10k")
     out, regions = {}, t["region"].to_numpy()
     all_rows = np.ones(len(t), dtype=bool)
     split = t["has_split"].to_numpy()
     for method in methods:
+        if method in COUNTRY_METHODS:
+            r10k, _ = country_reach(t, fallback, cap)
+            g = trim_width(t, meta, r10k, fringe_grid) if COUNTRY_METHODS[method] else np.full(len(t), np.inf)
+            su, sr, st = served_shares(t, meta, r10k, r10k, g)
+            none = (np.nan,) * 3
+            out[method] = {
+                "coef_urban": none, "coef_rural": none, "coef_fringe": none,
+                "r10k_urban_left_out": r10k, "r10k_rural_left_out": r10k, "fringe_km_left_out": g,
+                "r10k_urban": r10k, "r10k_rural": r10k, "fringe_km": g,
+                "served_urban": su, "served_rural": sr, "served_total": st,
+            }  # fmt: skip
+            continue
         (need_u, pred_u), (need_r, pred_r) = METHOD_PARTS[method]
         coef_u = fit_reach(t, need_u, pred_u, cap, all_rows)
         coef_r = fit_reach(t, need_r, pred_r, cap, all_rows)
@@ -993,13 +1048,15 @@ def run_fit(cfg, results_dir):
         t = country_table(hists, meta, ranking, countries, jmp, measure, limits, grid, fringe_grid)
         for source in cfg["check_references"]:
             t[f"check_{source}"] = refs[f"{source}_share"].reindex(t["iso3"]).to_numpy(dtype=float)
-        fits = fit_methods(
-            t, meta, cfg["fit_methods"], float(cfg["cap_km"]), float(cfg["fringe_cap_km"]), fringe_grid
-        )
         # the released rule (fitted on all countries with the total, the shares here are in sample)
         rel = predict_reach(
             t, (released["intercept"], released["slope"], released["spread_slope"]), "C_total", released["max_km"]
         )
+        fits = fit_methods(
+            t, meta, cfg["fit_methods"], float(cfg["cap_km"]), float(cfg["fringe_cap_km"]), fringe_grid, rel
+        )
+        if ranking == cfg["country_ranking"]:
+            country_out = country_table_out(t, fits[cfg["country_method"]], rel, float(cfg["cap_km"]))
         su, sr, st = served_shares(t, meta, rel, rel, np.full(len(t), np.inf))
         released_rows.append(
             t[["iso2", "iso3", "region", "people", "has_split", "urban_share", "C_total", "C_urban", "C_rural", "k"]].assign(
@@ -1030,6 +1087,7 @@ def run_fit(cfg, results_dir):
             loc = pd.read_csv(loc_path)
             districts.extend(district_rows(loc, t, fits, ranking, measure, float(cfg["urban_locality_min_people"])))
     tables = {
+        "ur_country_radius.csv": country_out,
         "ur_fit_summary.csv": pd.DataFrame(summary),
         "ur_fit_countries.csv": pd.concat(per_country, ignore_index=True),
         "ur_released.csv": pd.concat(released_rows, ignore_index=True),
@@ -1043,7 +1101,162 @@ def run_fit(cfg, results_dir):
     for name, frame in tables.items():
         with atomic_output(os.path.join(out_dir, name)) as tmp:
             frame.to_csv(tmp, index=False)
+    with atomic_output(os.path.join(out_dir, "ur_country_radius.yaml")) as tmp, open(tmp, "w") as fh:
+        fh.write(country_yaml(country_out))
     return tables
+
+
+def country_table_out(t, fit, fallback, cap):
+    """Per country the r10k (km) and fringe width (km; empty: no cut) of a country method, and its shares."""
+    _, source = country_reach(t, fallback, cap)
+    g = np.asarray(fit["fringe_km"], dtype=float)
+    return t[["iso2", "iso3", "region", "people", "has_split", "urban_share", "C_total", "C_urban", "C_rural", "k"]].assign(
+        r10k_km=np.round(fit["r10k_urban"], 3), r10k_source=source,
+        fringe_km=np.where(np.isfinite(g), np.round(g, 2), np.nan),
+        served_urban=fit["served_urban"], served_rural=fit["served_rural"], served_total=fit["served_total"],
+    )  # fmt: skip
+
+
+def country_yaml(table):
+    """``by_country`` and ``rural_fringe_km`` of create_voronoi.radius_calibration, from ``country_table_out``."""
+
+    def block(name, values, digits):
+        items = [f"'{k}': {v:.{digits}f}" for k, v in values.items()]
+        lines = [", ".join(items[i : i + 8]) for i in range(0, len(items), 8)]
+        return f"{name}: {{\n  " + ",\n  ".join(lines) + "\n}\n"
+
+    own = table[table["r10k_source"] != "rule"].sort_values("iso2")
+    cut = table[np.isfinite(table["fringe_km"])].sort_values("iso2")
+    return block("by_country", dict(zip(own["iso2"], own["r10k_km"])), 3) + block(
+        "rural_fringe_km", dict(zip(cut["iso2"], cut["fringe_km"])), 2
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Masks: the near-town land of the rural cut                                  #
+# --------------------------------------------------------------------------- #
+def distance_to_true_km(grid, lat_rows, dy_km, dx_km_equator, max_km, band_rows=120):
+    """Distance (km) of every block of ``grid`` to the nearest True block (centre to centre), up to ``max_km``.
+
+    The grid is in degrees: blocks are ``dy_km`` high and ``dx_km_equator * cos(lat)`` wide. It is cut into
+    bands of ``band_rows`` rows (each with its own block width), each with a margin of rows that covers
+    ``max_km``; beyond ``max_km`` from every True block the distance is inf.
+    """
+    from scipy.ndimage import distance_transform_edt
+
+    n_rows = grid.shape[0]
+    out = np.full(grid.shape, np.inf, dtype=np.float32)
+    margin = int(math.ceil(max_km / dy_km)) + 1
+    for r0 in range(0, n_rows, band_rows):
+        r1 = min(n_rows, r0 + band_rows)
+        a0, a1 = max(0, r0 - margin), min(n_rows, r1 + margin)
+        sub = grid[a0:a1]
+        if not sub.any():
+            continue
+        dx = dx_km_equator * math.cos(math.radians(float(np.mean(lat_rows[r0:r1]))))
+        d = distance_transform_edt(~sub, sampling=(dy_km, dx)).astype(np.float32)
+        band = d[r0 - a0 : r1 - a0]
+        out[r0:r1] = np.where(band <= max_km + max(dy_km, dx), band, np.inf)
+    return out
+
+
+def near_town_land(iso2, raster, settings, urban_share, width_km):
+    """The land a rural service area of ``iso2`` keeps: urban blocks and blocks within ``width_km`` of one.
+
+    Urban blocks as in ``histograms``: blocks ranked by ``settings['ranking']`` (most urban first), the
+    first ``urban_share`` of the people urban. Returns a GeoDataFrame (EPSG:4326) of polygons with the
+    columns iso2 and fringe_km, and a status row.
+    """
+    import geopandas as gpd
+    from rasterio.features import shapes
+    from shapely.geometry import shape
+
+    factor = settings["aggregate_cells"]
+    sums, lon_cols, lat_rows, block_transform = block_grid(raster, factor)
+    r_idx, c_idx = np.nonzero(sums)
+    status = {"iso2": iso2, "fringe_km": width_km, "urban_share": urban_share}
+    if len(r_idx) == 0 or not np.isfinite(urban_share):
+        return None, {**status, "status": "no people" if len(r_idx) == 0 else "no JMP urban share"}
+    lon, lat, people = lon_cols[c_idx], lat_rows[r_idx], sums[r_idx, c_idx]
+    density = people / block_area_km2(raster, factor, lat)
+    smod = (
+        smod_at(settings["smod_path"], lon, lat, settings["smod_strip_rows"])
+        if settings["ranking"] == "smod"
+        else np.zeros(len(people), dtype=np.int16)
+    )
+    q = cell_ranks(people, density, smod, settings["smod_classes"])[settings["ranking"]]
+    urban = np.zeros(sums.shape, dtype=bool)
+    urban[r_idx, c_idx] = q < urban_share
+    km_per_degree = EARTH_RADIUS_M / 1000.0 * math.pi / 180.0
+    dy_km = abs(block_transform.e) * km_per_degree
+    dx_km = abs(block_transform.a) * km_per_degree
+    keep = urban | (distance_to_true_km(urban, lat_rows, dy_km, dx_km, width_km) <= width_km)
+    geoms = [shape(g) for g, value in shapes(keep.astype(np.uint8), mask=keep, transform=block_transform) if value]
+    land = gpd.GeoDataFrame({"iso2": [iso2] * len(geoms), "fringe_km": [width_km] * len(geoms)}, geometry=geoms, crs=4326)
+    kept_people = float(sums[keep].sum())
+    status.update(
+        status="ok", polygons=len(land), urban_people=float(people[q < urban_share].sum()),
+        kept_people=kept_people, people=float(people.sum()), kept_rural_share=(
+            (kept_people - float(people[q < urban_share].sum())) / max(float(people[q >= urban_share].sum()), 1e-9)
+        ),
+    )  # fmt: skip
+    return land, status
+
+
+def compute_masks(cfg):
+    """The near-town land of every country of create_voronoi.radius_calibration[mask_size_measure].rural_fringe_km."""
+    import geopandas as gpd
+
+    from ..service_areas.rural import KEEP_LAYER
+
+    voronoi = load_config(script_name="create_voronoi")
+    widths = voronoi["radius_calibration"][cfg["mask_size_measure"]].get("rural_fringe_km") or {}
+    if not widths:
+        raise ValueError(f"create_voronoi.radius_calibration.{cfg['mask_size_measure']} has no rural_fringe_km")
+    _, alpha_2_to_3, _, _ = get_iso_codes()
+    jmp = read_jmp_urban_rural(
+        cfg["paths"]["jmp"], cfg["jmp_series"], int(cfg["year"]), int(cfg["reference_max_year_gap"])
+    )
+    urban_share = jmp[jmp["has_split"]].set_index("iso3")["urban_share"]
+    settings = {
+        "aggregate_cells": int(cfg["aggregate_cells"]),
+        "ranking": cfg["country_ranking"],
+        "smod_path": smod_path(cfg),
+        "smod_classes": [int(c) for c in cfg["smod_classes"]],
+        "smod_strip_rows": int(cfg["smod_strip_rows"]),
+    }
+    jobs, rows = {}, []
+    for iso2, width in sorted(widths.items()):
+        raster = raster_for_year(iso2, cfg["paths"]["pop_tif_dir"], cfg["year"])
+        iso3 = alpha_2_to_3.get(iso2, "")
+        share = float(urban_share[iso3]) if iso3 in urban_share.index else np.nan
+        if not raster:
+            rows.append({"iso2": iso2, "fringe_km": float(width), "urban_share": share, "status": "no raster"})
+            continue
+        jobs[iso2] = (raster, share, float(width))
+    lands = []
+    with ProcessPoolExecutor(max_workers=int(cfg["max_workers"])) as pool:
+        futures = {
+            pool.submit(near_town_land, iso, jobs[iso][0], settings, jobs[iso][1], jobs[iso][2]): iso
+            for iso in sorted(jobs, key=lambda iso: -os.path.getsize(jobs[iso][0]))
+        }
+        for done, future in enumerate(as_completed(futures), start=1):
+            land, row = future.result()
+            rows.append(row)
+            if land is not None:
+                lands.append(land)
+            logger.info("[%d/%d] %s: %s", done, len(futures), row["iso2"], row["status"])
+    status = pd.DataFrame(rows).sort_values("iso2")
+    missing = status.loc[status["status"] != "ok", "iso2"].to_list()
+    if missing:
+        logger.warning("No near-town land for %s: their service areas would stop create_voronoi", missing)
+    out = pd.concat(lands, ignore_index=True) if lands else gpd.GeoDataFrame(columns=["iso2", "fringe_km", "geometry"])
+    out = gpd.GeoDataFrame(out, geometry="geometry", crs=4326)
+    with atomic_output(cfg["paths"]["near_town"]) as tmp:
+        out.to_file(tmp, layer=KEEP_LAYER, driver="GPKG")
+    with atomic_output(os.path.join(cfg["paths"]["output_dir"], "near_town_status.csv")) as tmp:
+        status.to_csv(tmp, index=False)
+    return out, status
 
 
 def unpack(zip_path, folder):
@@ -1058,7 +1271,7 @@ def unpack(zip_path, folder):
 # --------------------------------------------------------------------------- #
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", choices=["fetch", "histograms", "fit"])
+    parser.add_argument("command", choices=["fetch", "histograms", "fit", "masks"])
     parser.add_argument(
         "--results",
         default=None,
@@ -1070,6 +1283,8 @@ def main(argv=None):
         fetch_smod(cfg)
     elif args.command == "histograms":
         compute_histograms(cfg)
+    elif args.command == "masks":
+        compute_masks(cfg)
     else:
         results = cfg["paths"]["output_dir"] if args.results is None else args.results
         if re.search(r"\.zip$", results):

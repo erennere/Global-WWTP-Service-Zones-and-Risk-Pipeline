@@ -91,6 +91,9 @@ COMBINED_MEASURES = (
     *(f"combined_{w}" for w in ("10", "20", "25", "30", "40", "50", "60", "70", "75", "80", "90")),
     # the sizes of combined_25 with its spread rule (radius_calibration): a layer of its own, to compare
     "combined_25_spread",
+    # the sizes of combined_25 with each country's own radius from JMP urban and the rural cut
+    # (radius_calibration.combined_25_ur, wwtp.calibration.urban_rural; Eren, 9 Dec 2026)
+    "combined_25_ur",
 )
 SIZE_MEASURES = ("reported", "footprint", *COMBINED_MEASURES)
 # plants_v3: the source of a plant's detections; NO_IMAGE for plants that were never imaged
@@ -304,7 +307,8 @@ def calculate_buffer(df, weights, *args, **kwargs):
         dynamic buffering the arguments of ``plant_size_people`` and
         ``radius_exponent``, ``radius_at_10k_people_km``, ``radius_by_connection``
         (or None), ``connected_share`` and ``settled_area`` (starter takes them from
-        ``radius_calibration`` for the size measure, ``connected_share`` and ``settled_area``).
+        ``radius_calibration`` for the size measure, ``connected_share`` and ``settled_area``),
+        and ``radius_by_country`` (r10k by country; optional).
 
     Returns
     -------
@@ -321,7 +325,8 @@ def calculate_buffer(df, weights, *args, **kwargs):
     share where ``radius_by_connection`` is set (calibrated on 130 countries,
     ``wwtp.calibration.connection_radius calibrate``), and with its spread term also
     the country's settled area; countries without those values keep
-    ``radius_at_10k_people_km``.
+    ``radius_at_10k_people_km``. A country of ``radius_by_country`` takes its own
+    r10k instead (combined_25_ur: from JMP's urban share, wwtp.calibration.urban_rural).
     """
     max_buffer = kwargs["max_buffer"]
     if not kwargs["dynamic_buffering"]:
@@ -339,6 +344,10 @@ def calculate_buffer(df, weights, *args, **kwargs):
         if not known.all():
             logger.info("%d of %d sites without the country values of the radius rule: r10k %.2f km",
                         int((~known).sum()), len(df), float(kwargs["radius_at_10k_people_km"]))  # fmt: skip
+    by_country = kwargs.get("radius_by_country") or {}
+    if by_country:
+        own = df[kwargs["country_column"]].map(by_country).to_numpy(dtype=float)
+        r10k = np.where(np.isfinite(own), own, r10k)
     radius = service_radius_m(people, r10k, kwargs["radius_exponent"], max_buffer)
     logger.debug(
         "Service radius %.0f-%.0f m (median %.0f m) for %d sites",

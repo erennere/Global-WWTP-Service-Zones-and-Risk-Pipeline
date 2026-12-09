@@ -29,6 +29,7 @@ from pydantic import (
     PositiveFloat,
     PositiveInt,
     ValidationError,
+    model_serializer,
     model_validator,
 )
 
@@ -48,6 +49,7 @@ WeightFunc = Literal["", "mult", "add"]
 CombinedMeasure = Literal[
     "combined_10", "combined_20", "combined_25", "combined_30", "combined_40", "combined_50",
     "combined_60", "combined_70", "combined_75", "combined_80", "combined_90", "combined_25_spread",
+    "combined_25_ur",
 ]  # fmt: skip
 SizeMeasure = Literal["reported", "footprint", CombinedMeasure]
 Paths = dict[str, str]  # resolved path templates; every key must have a value by now
@@ -135,12 +137,26 @@ class RadiusByConnection(Strict):
 class RadiusCalibration(Strict):
     """Circle radius = r10k * (people / 10,000) ** radius_exponent.
 
-    r10k is ``radius_at_10k_people_km``, or the ``by_connection`` value in countries with a connected share.
+    r10k is the country's ``by_country`` value, else the ``by_connection`` value in countries with a
+    connected share, else ``radius_at_10k_people_km``. In the countries of ``rural_fringe_km`` a service area
+    keeps only the near-town land (paths.rural_keep, ``urban_rural masks``) and the plant's own disc of
+    that width (km).
     """
 
     radius_exponent: PositiveFloat
     radius_at_10k_people_km: PositiveFloat
     by_connection: RadiusByConnection | None = None  # absent: radius_at_10k_people_km in every country
+    by_country: dict[str, PositiveFloat] | None = None  # r10k (km) by ISO 3166 alpha-2
+    rural_fringe_km: dict[str, PositiveFloat] | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_unset_extras(self, handler):
+        # the per-country values only where a calibration has them: the other entries stay as written
+        data = handler(self)
+        for key in ("by_country", "rural_fringe_km"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class ServiceAreaParams(RunParams):
@@ -196,6 +212,12 @@ class ServiceAreaParams(RunParams):
         ]
         if spread and not self.settled_area:
             raise ValueError(f"radius_calibration {spread} use a spread term but settled_area is empty")
+        row = self.radius_calibration.get(self.size_measure) if self.dynamic_buffering else None
+        if row is not None and row.rural_fringe_km and not self.paths.get("rural_keep"):
+            raise ValueError(
+                f"radius_calibration.{self.size_measure}.rural_fringe_km needs paths.rural_keep "
+                "(the near-town land of urban_rural masks)"
+            )
         return self
 
 
@@ -1236,7 +1258,9 @@ class JmpSeries(Strict):
     urban_share: str
 
 
-UrbanRuralMethod = Literal["total", "urban", "joint", "two_reach", "fringe", "total_trim", "joint_trim"]
+UrbanRuralMethod = Literal[
+    "total", "urban", "joint", "two_reach", "fringe", "total_trim", "joint_trim", "country", "country_trim"
+]
 
 
 class UrbanRural(Section):
@@ -1268,6 +1292,9 @@ class UrbanRural(Section):
     released_size_measure: SizeMeasure
     fit_rankings: list[Literal["density", "smod"]] = Field(min_length=1)
     fit_methods: list[UrbanRuralMethod] = Field(min_length=1)
+    country_method: UrbanRuralMethod
+    country_ranking: Literal["density", "smod"]
+    mask_size_measure: SizeMeasure
     fit_grid_km: RadiusGrid
     fringe_grid_km: RadiusGrid
     fringe_cap_km: PositiveFloat
@@ -1287,6 +1314,10 @@ class UrbanRural(Section):
             raise ValueError(f"fit_size_measure {self.fit_size_measure!r} is not one of size_measures")
         if "total" not in self.fit_methods:
             raise ValueError("fit_methods must include 'total' (the released calibration, the baseline)")
+        if self.country_method not in self.fit_methods:
+            raise ValueError(f"country_method {self.country_method!r} is not one of fit_methods")
+        if self.country_ranking not in self.fit_rankings:
+            raise ValueError(f"country_ranking {self.country_ranking!r} is not one of fit_rankings")
         if any(b <= a for a, b in zip(self.fringe_edges_km, self.fringe_edges_km[1:])):
             raise ValueError("fringe_edges_km must increase")
         if self.fringe_grid_km.stop > self.fringe_edges_km[-1]:

@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 import rasterio
 from pyproj import Transformer
 from rasterio.transform import from_origin
@@ -313,7 +314,9 @@ def test_urban_and_rural_targets_are_met_in_sample_and_improve_the_rural_error()
         assert rural_share[inside] == pytest.approx(t["C_rural"].to_numpy()[inside], abs=0.005)
     # one reach on the total misses the rural share where urban and rural differ a lot
     assert np.mean(np.abs(sr[split] - t["C_rural"].to_numpy()[split])) > 0.03
-    fits = ur.fit_methods(t, meta, list(ur.METHODS), cap=40.0, fringe_cap=50.0, fringe_grid=FRINGE_GRID)
+    fits = ur.fit_methods(
+        t, meta, list(ur.METHODS), cap=40.0, fringe_cap=50.0, fringe_grid=FRINGE_GRID, fallback=np.full(len(t), 3.0)
+    )
     rows = {r["method"]: r for r in ur.error_rows(t, fits, "density", [])}
     assert rows["fringe"]["rural_mean_abs_pp"] < rows["total"]["rural_mean_abs_pp"]
     assert rows["fringe"]["urban_mean_abs_pp"] < rows["total"]["urban_mean_abs_pp"]
@@ -322,6 +325,33 @@ def test_urban_and_rural_targets_are_met_in_sample_and_improve_the_rural_error()
     no_split = ~split
     assert fits["fringe"]["r10k_urban"][no_split] == pytest.approx(fits["urban"]["r10k_urban"][no_split])
     assert np.all(np.isinf(fits["fringe"]["fringe_km"][no_split]))
+
+
+def test_each_country_takes_its_own_radius_from_jmp_urban_and_the_rule_outside_the_grid():
+    hists, meta, countries, jmp = _synthetic_world()
+    t = ur.country_table(hists, meta, "density", countries, jmp, "combined_25", LIMITS, GRID, FRINGE_GRID)
+    split = t["has_split"].to_numpy()
+    t.loc[t.index[0], "inside_urban" if split[0] else "inside_total"] = False  # pretend: outside the grid
+    fallback = np.full(len(t), 2.5)
+    r10k, source = ur.country_reach(t, fallback, cap=40.0)
+    assert r10k[0] == 2.5 and source[0] == "rule"
+    own = np.where(split, t["needed_urban"], t["needed_total"])
+    assert r10k[1:] == pytest.approx(np.minimum(own[1:], 40.0))
+    assert set(source[1:][split[1:]]) == {"jmp_urban"} and set(source[1:][~split[1:]]) == {"jmp_total"}
+    assert ur.country_reach(t, fallback, cap=1.0)[0][1:].max() <= 1.0
+    fits = ur.fit_methods(
+        t, meta, ["country", "country_trim"], cap=40.0, fringe_cap=50.0, fringe_grid=FRINGE_GRID, fallback=fallback
+    )
+    c, ct = fits["country"], fits["country_trim"]
+    ok = np.arange(len(t)) > 0
+    # in sample: the urban people (and the total without the split) are served as JMP says
+    assert c["served_urban"][ok & split] == pytest.approx(t["C_urban"].to_numpy()[ok & split], abs=0.005)
+    assert c["served_total"][ok & ~split] == pytest.approx(t["C_total"].to_numpy()[ok & ~split], abs=0.005)
+    assert np.all(np.isinf(c["fringe_km"]))
+    assert ct["fringe_km"] == pytest.approx(ur.trim_width(t, meta, r10k, FRINGE_GRID))
+    assert ct["served_urban"] == pytest.approx(c["served_urban"])
+    with pytest.raises(ValueError, match="fallback"):
+        ur.fit_methods(t, meta, ["country"], cap=40.0, fringe_cap=50.0, fringe_grid=FRINGE_GRID)
 
 
 def test_the_trim_brings_over_served_rural_people_down_to_jmp_and_leaves_the_rest_alone():
@@ -423,7 +453,8 @@ def test_fit_runs_end_to_end_on_histogram_outputs(tmp_path, monkeypatch):
     monkeypatch.setattr(ur, "load_config", fake_config)
     cfg = {
         "fit_size_measure": "combined_25", "released_size_measure": "combined_25_spread",
-        "fit_rankings": ["density"], "fit_methods": ["total", "two_reach", "fringe"],
+        "fit_rankings": ["density"], "fit_methods": ["total", "two_reach", "fringe", "country_trim"],
+        "country_method": "country_trim", "country_ranking": "density",
         "fit_grid_km": {"start": 0.01, "stop": 200.0, "count": 300}, "size_scale_limits": {"min": 0.1, "max": 10},
         "fringe_grid_km": {"start": 0.1, "stop": 50.0, "count": 200}, "fringe_cap_km": 50.0,
         "cap_km": 8.0, "jmp_series": {}, "year": 2022, "reference_max_year_gap": 5, "check_references": ["sdg631"],
@@ -432,11 +463,20 @@ def test_fit_runs_end_to_end_on_histogram_outputs(tmp_path, monkeypatch):
     }  # fmt: skip
     tables = ur.run_fit(cfg, str(tmp_path))
     summary = tables["ur_fit_summary.csv"]
-    assert set(summary["method"]) == {"total", "two_reach", "fringe"}
+    assert set(summary["method"]) == {"total", "two_reach", "fringe", "country_trim"}
     assert summary["sdg631_n"].iloc[0] == len(jmp)
     released = tables["ur_released.csv"]
     assert released["r10k"].max() <= 8.0 and released["served_total"].between(0, 1).all()
     assert (tmp_path / "out" / "ur_fit_countries.csv").exists()
+    # the per-country radii and widths, as create_voronoi reads them
+    country = tables["ur_country_radius.csv"]
+    assert len(country) == len(jmp) and country["r10k_km"].le(8.0).all()
+    snippet = yaml.safe_load((tmp_path / "out" / "ur_country_radius.yaml").read_text())
+    own = country[country["r10k_source"] != "rule"]
+    assert snippet["by_country"] == pytest.approx(dict(zip(own["iso2"], own["r10k_km"])), abs=5e-4)
+    cut = country[country["fringe_km"].notna()]
+    assert snippet["rural_fringe_km"] == pytest.approx(dict(zip(cut["iso2"], cut["fringe_km"])), abs=5e-3)
+    assert len(cut) > 0
 
 
 def test_plants_and_localities_follow_each_methods_reach(tmp_path):
@@ -553,13 +593,14 @@ def test_histograms_command_writes_what_fit_reads(tmp_path, monkeypatch):
     fit_cfg = {
         "fit_size_measure": "combined_25", "released_size_measure": "combined_25_spread", "fit_rankings": ["density", "smod"],
         "fit_methods": list(ur.METHODS), "fit_grid_km": {"start": 0.01, "stop": 200.0, "count": 300},
+        "country_method": "country_trim", "country_ranking": "density",
         "fringe_grid_km": {"start": 0.1, "stop": 50.0, "count": 200}, "fringe_cap_km": 50.0,
         "size_scale_limits": {"min": 0.1, "max": 10}, "cap_km": 8.0, "jmp_series": {}, "year": 2022,
         "reference_max_year_gap": 5, "check_references": ["sdg631"], "urban_locality_min_people": 2500,
         "plant_bootstrap_samples": 5, "plant_bootstrap_seed": 0, "paths": {"jmp": "-", "output_dir": str(tmp_path / "fit")},
     }  # fmt: skip
     results = ur.unpack(str(out / "urban_rural_results.zip"), str(tmp_path / "unpacked"))
-    monkeypatch.setattr(ur, "fit_methods", lambda t, meta, methods, cap, fringe_cap, fringe_grid=None: _fits_in_sample(t, meta, methods))
+    monkeypatch.setattr(ur, "fit_methods", lambda t, meta, methods, cap, fringe_cap, fringe_grid=None, fallback=None: _fits_in_sample(t, meta, methods))
     tables = ur.run_fit(fit_cfg, results)
     assert {"ur_fit_plants.csv", "ur_fit_districts.csv", "ur_released.csv"} <= set(tables)
     assert set(tables["ur_fit_districts.csv"]["localities"]) == {"urban localities", "rural localities", "all"}
@@ -569,8 +610,11 @@ def _fits_in_sample(t, meta, methods):
     """Two countries cannot be fitted by leaving regions out: each method at the country's own needed values."""
     out = {}
     for method in methods:
-        (need_u, _), (need_r, _) = ur.METHOD_PARTS[method]
-        r_u, r_r = t[f"needed_{need_u}"].to_numpy(), t[f"needed_{need_r}"].to_numpy()
+        if method in ur.COUNTRY_METHODS:
+            r_u = r_r = ur.country_reach(t, np.full(len(t), 3.0), 40.0)[0]
+        else:
+            (need_u, _), (need_r, _) = ur.METHOD_PARTS[method]
+            r_u, r_r = t[f"needed_{need_u}"].to_numpy(), t[f"needed_{need_r}"].to_numpy()
         g = t["needed_fringe"].to_numpy() if method in ur.FRINGE_METHODS else np.full(len(t), np.inf)
         su, sr, st = ur.served_shares(t, meta, r_u, r_r, g)
         out[method] = {

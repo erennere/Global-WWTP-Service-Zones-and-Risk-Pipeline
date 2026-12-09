@@ -12,6 +12,7 @@ from ..utils import ensure_output_dir_for_file
 from .size import calculate_buffer
 from .weights import create_weights, default_distance_multiplicative
 from .joins import normalize_column_to_rounded_str
+from .rural import rural_cut_for
 from .solver import finalize_gdf, voronoi_worker
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ def orchestrate_voronoi_weights(
     site_country_col="ISO_2",
     country_boundary_col="country",
     site_id_col="WASTE_ID",
+    rural_keep=None,
 ):
     """
     Orchestrate parallel Voronoi generation across data groups.
@@ -117,6 +119,11 @@ def orchestrate_voronoi_weights(
         When ``output_path`` is provided, returns ``True`` on success and
         ``False`` on failure after checkpoint/rename handling.
 
+    rural_keep : dict | None, default=None
+        Near-town land by country (``service_areas.rural.load_rural_keep``): in the countries of
+        ``buffer_fn_kwargs['rural_fringe_km']`` every region keeps only that land and its site's disc of
+        the fringe width (the rural cut). None: no cut.
+
     Notes
     -----
     ``clipping`` is normalized to the same grouping key as ``df`` so each
@@ -130,6 +137,9 @@ def orchestrate_voronoi_weights(
         buffer_fn_kwargs = dict(buffer_fn_kwargs)
     # weight_method 'size': weighted_voronoi weights each site by sqrt(people)
     size_weights = method == "size"
+    # the rural cut: fringe width (km) by country, land taken within the largest radius of the sites
+    rural_fringe = dict((buffer_fn_kwargs or {}).get("rural_fringe_km") or {})
+    rural_reach_m = float((buffer_fn_kwargs or {}).get("max_buffer") or 50000)
 
     # Group both df and clipping by the same column
     if output_path:
@@ -251,6 +261,7 @@ def orchestrate_voronoi_weights(
                     buffer_fn_kwargs,
                     site_id_col,
                     size_weights,
+                    None,
                 )
                 batch.append(task)
             else:
@@ -262,6 +273,7 @@ def orchestrate_voronoi_weights(
                         country_clip[country_clip[country_boundary_col] == country].copy().reset_index(drop=True)
                     )
                     task_stats["generated"] += 1
+                    rural_cut = rural_cut_for(rural_keep, str(country), rural_fringe, country_sub_df, rural_reach_m)
                     task = (
                         country_sub_df,
                         col,
@@ -279,6 +291,7 @@ def orchestrate_voronoi_weights(
                         buffer_fn_kwargs,
                         site_id_col,
                         size_weights,
+                        rural_cut,
                     )
                     batch.append(task)
 

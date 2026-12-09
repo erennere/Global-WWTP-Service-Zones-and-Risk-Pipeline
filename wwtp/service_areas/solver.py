@@ -25,6 +25,7 @@ from .weights import (
 from .contours import extract_contours_cv2, extract_contours_rasterio, extract_contours_scipy
 from .joins import create_centroid_points, drop_duplicates
 from .overlaps import resolve_polygon_overlaps
+from .rural import apply_rural_cut
 
 logger = logging.getLogger(__name__)
 
@@ -383,6 +384,7 @@ def weighted_voronoi(
     buffer_fn_kwargs=None,
     site_id_col="WASTE_ID",
     size_weights=False,
+    rural_cut=None,
 ):
     """
     Generate weighted Voronoi diagram from point sites with multiple contour methods.
@@ -429,6 +431,9 @@ def weighted_voronoi(
         Weight each site by the square root of its size in people
         (``plant_size_people`` with ``buffer_fn_kwargs``), computed after
         clustering. Requires the multiplicative distance.
+    rural_cut : tuple | None, default=None
+        ``(near-town land, fringe width in m)`` in the sites' CRS (``service_areas.rural``): every
+        region keeps only that land and the disc of the width around its site. None: no cut.
 
     Returns
     -------
@@ -540,6 +545,7 @@ def weighted_voronoi(
         if buffering:
             point_buffer = geom.centroid.buffer(df.iloc[0]["buffer_length"])
             region_geom = region_geom.intersection(point_buffer).buffer(0)  # type: ignore[union-attr, index]
+        region_geom = apply_rural_cut(region_geom, geom.centroid, rural_cut)
         region_polygons.at[region_polygons.index[0], "geometry"] = cast(Any, region_geom)  # type: ignore[index]
 
         # Clip region to actual clipping geometry to ensure it does not exceed bounds
@@ -636,6 +642,7 @@ def weighted_voronoi(
                 point_buffer = None
                 point_buffer = Point(point).buffer(row["buffer_length"])
                 polygons = polygons.intersection(point_buffer).buffer(0)
+            polygons = apply_rural_cut(polygons, Point(point), rural_cut)
             region_polygons.append({site_id_col: row[site_id_col], "geometry": polygons})
         else:
             # No contours found for this site
@@ -702,6 +709,8 @@ def voronoi_worker(args):
         Catches and prints exceptions during unpacking.
     """
     try:
+        if len(args) == 16:  # tasks made without the rural cut
+            args = (*args, None)
         (
             sub_df,
             col,
@@ -719,6 +728,7 @@ def voronoi_worker(args):
             buffer_fn_kwargs,
             site_id_col,
             size_weights,
+            rural_cut,
         ) = args
         logger.debug(f"voronoi_worker: Unpacked arguments for {len(sub_df)} sites")
     except Exception as err:
@@ -741,4 +751,5 @@ def voronoi_worker(args):
         buffer_fn_kwargs,
         site_id_col,
         size_weights,
+        rural_cut,
     )
