@@ -135,12 +135,8 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
     cfg, rx = setup(tmp_path)
     plants, summary, sources = dv.run(cfg, rx)
     by = plants.set_index(["candidate", "WASTE_ID"])
-    large = {f"dilution_large_{float(r):g}km" for r in cfg["large_plant_radii_km"]}
     assert set(plants["candidate"]) == {"radius_0km", "radius_1km", "radius_10km", "hydrowaste", "nearest_reach",
-                                        "mixed", "dilution"} | large  # fmt: skip
-    # no plant serves large_plant_people: option 3 with the large-plant rule is option 3
-    for name in large:
-        assert by.loc[name, "reach"].tolist() == by.loc["dilution", "reach"].tolist()
+                                        "mixed", "dilution"}  # fmt: skip
     assert set(summary.loc[summary["group"] == "people served", "value"]) == {"<100,000"}
     # option 3: 5,000 people need 0.05 m³/s, T has 0.3: DE1's outfall on T, as the real one; the plant's code kept
     assert (
@@ -210,24 +206,6 @@ def test_every_candidate_against_the_real_outfalls(tmp_path):
 
 
 @pytest.mark.real_atomic_output
-def test_large_plants_go_to_the_largest_river_within_the_radius(tmp_path):
-    """Every plant serves 5,000 people: with large_plant_people 4,000 they all count as large. Within 1 km the
-    largest river is the one already traced (radius_1km); within 3 km (not among radii_km) it is traced for them; with
-    10 km DE1 goes to M, downstream of its real outfall on T."""
-    cfg, rx = setup(tmp_path)
-    cfg.update({"large_plant_people": 4000, "large_plant_radii_km": [1, 3, 10]})
-    plants, summary, _ = dv.run(cfg, rx)
-    by = plants.set_index(["candidate", "WASTE_ID"])
-    for r in (1, 10):
-        assert by.loc[f"dilution_large_{r}km", "reach"].tolist() == by.loc[f"radius_{r}km", "reach"].tolist()
-        assert by.loc[f"dilution_large_{r}km", "lon_cand"].tolist() == pytest.approx(
-            by.loc[f"radius_{r}km", "lon_cand"].tolist(), nan_ok=True
-        )
-    assert "dilution_large_3km" in set(plants["candidate"]) and "radius_3km" not in set(plants["candidate"])
-    assert by.loc[("dilution_large_10km", 0), "relation"] == "ours downstream"
-    assert set(summary.loc[summary["group"] == "people served", "value"]) == {">=4,000"}
-
-
 def test_canada_is_left_out_when_its_columns_are_not_found(tmp_path, caplog):
     cfg, rx = setup(tmp_path, radii=(0,))
     pd.DataFrame({WSER_ID: ["4711"], "Latitude/ Latitude": [lat3(20)], "Longitude/ Longitude": [lon15(3)]}).to_csv(

@@ -31,9 +31,10 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
                                 those discharge columns added to the existing release file, in place (no
                                 rerun); the HydroSHEDS rasters are downloaded first (once)
     snakemake osm_canals outfall_release --config run_once=outfall_release
-                                each plant's outfall (reported first, else the first river downhill), where the
-                                wastewater goes, the dilution outfall (DIL_*), the modelled and
-                                reported effluent and the canal flag added to the existing release file, in place
+                                each plant's outfall (reported first, else the calculated one, the dilution
+                                outfall; OUT_FLAG reported / calculated, OUT_WKB its point), where the wastewater
+                                goes, the dilution outfall (DIL_*), the modelled and reported effluent and the
+                                canal flag added to the existing release file, in place
                                 (OSM canals downloaded first, once); data/release/outfall_release_report.csv,
                                 effluent_check.csv
     snakemake discharge_validation  the release's discharge locations against real outfalls (UWWTD discharge
@@ -505,7 +506,7 @@ if "discharge_release" in ONCE:
 
 if "outfall_release" in ONCE:
     rule outfall_release:
-        """Each plant's outfall (reported first, else the first river downhill of the file's discharge columns),
+        """Each plant's outfall (reported first, else the calculated one, the dilution outfall; OUT_FLAG),
         where the wastewater goes, the dilution outfall (DIL_*), the effluent
         and the canal flag, added to the existing release file, in place (`--config
         run_once=outfall_release`; after discharge_release when those change). The release file is not an input

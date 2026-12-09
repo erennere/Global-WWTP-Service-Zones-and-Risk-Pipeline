@@ -14,28 +14,30 @@ Hanh Nguyen's points (3 Dec 2026; Eren: build them). Per plant:
    holder's location), beyond ``at_plant_m`` of the plant and of its reported location and within
    ``max_outfall_km``; one into surface water before one on land (``land_kinds``), then the one nearest to the
    plant. Its reach is the HydroRIVERS reach nearest to it within ``snap_m`` (none farther: a stream too small for
-   HydroRIVERS, or no river). Otherwise the modelled outfall (OUT_SOURCE modelled): discharge's main option, the
-   first river downhill (its point at the sea or an inland sink where the path ends there). OUT_ID names the
-   reported outfall (UWWTD dcpCode; permit or facility / point otherwise), OUT_DIST_KM its distance from the plant,
-   OUT_N_REPORTED the plant's reported outfalls away from it.
+   HydroRIVERS, or no river). Otherwise the calculated outfall (OUT_SOURCE modelled): the dilution outfall of step 4
+   (Eren, 9 Dec 2026; before: the first river downhill). OUT_FLAG says which: reported or calculated. OUT_LON /
+   OUT_LAT / OUT_WKB the outfall's point (WKB as hex text, as FIRST_WKB), OUT_ID names the reported outfall (UWWTD
+   dcpCode; permit or facility / point otherwise), OUT_DIST_KM its distance from the plant, OUT_N_REPORTED the
+   plant's reported outfalls away from it.
 2. Where the wastewater goes (DEST_CODE, DEST_SOURCE). closed: the plant is reported closed (UWWTD uwwState in
    ``uwwtd_closed_states``, HydroWASTE STATUS in ``hydrowaste_closed_status``); its wastewater goes elsewhere.
    Else reported (``reported_destinations``: UWWTD's water body type of the chosen outfall, or of one reported at
    the plant itself; on land refined by its use, ``land_uses``; without a type: river where a reach was found
-   within ``snap_m``, else the sea where downhill reaches the sea, else river). Else modelled: river (the path
-   met a river that passed the check), sea, inland_sink, or unresolved (the path met no fitting river, or no data).
+   within ``snap_m``, else the sea where the dilution outfall is at the sea, else river). Else modelled, from the
+   dilution outfall (``dilution_destination``): river, lake, sea, inland_sink, or unresolved (no outfall found).
 3. HYRIV_ID / RIVER_DIS: the reach of the outfall and its DIS_AV_CMS (discharge's own stay in FIRST_* / LARGE_*).
-4. The dilution outfall (discharge_dilution.assign_dilution; Eren, 8 Dec 2026: in the release,
-   without the river flow and dilution of WaterGAP 3 at 90 m, which stay out of it): where the river dilutes the
-   plant's effluent at least df_min times, within the path cap of its size. DIL_CODE how it was found (riverbank,
-   flow_path, lake_or_coast, cap_reached, heavy_adjacent, sink, no_data, error), DIL_WATER what it discharges into
-   (river, lake, sea, sink, none), DIL_HYRIV_ID its HydroRIVERS reach (river or lake, within discharge_dilution's
-   ``reach_snap_m``) and DIL_RIVER_DIS that reach's DIS_AV_CMS, DIL_LON / DIL_LAT / DIL_WKB its point, DIL_DIST_KM its
-   distance from the plant. It moves nothing of steps 1-3: the validation compares it with the real outfalls
-   (candidate dilution; outfall_area_check by tank area). W_M3S: the modelled effluent (step 1 of discharge_dilution).
+4. The dilution outfall (discharge_dilution.assign_dilution; Eren, 8-9 Dec 2026), the calculated outfall of step 1:
+   where the river dilutes the plant's effluent at least df_min times, within the path cap of its size; a plant
+   serving at least ``large_plant_people`` goes to the largest river downstream within ``large_plant_km``. DIL_CODE
+   how it was found (riverbank, flow_path, lake_or_coast, cap_reached, heavy_adjacent, large_plant, sink, no_data,
+   error), DIL_WATER what it discharges into (river, lake, sea, sink, none), DIL_HYRIV_ID its HydroRIVERS reach
+   (river or lake, within discharge_dilution's ``reach_snap_m``) and DIL_RIVER_DIS that reach's DIS_AV_CMS, DIL_LON
+   / DIL_LAT / DIL_WKB its point, DIL_DIST_KM its distance from the plant, for every plant (also where a reported
+   outfall is the release's). The validation compares it with the real outfalls (candidate dilution;
+   outfall_area_check by plant size). W_M3S: the modelled effluent (step 1 of discharge_dilution).
 5. Canal flag (osm_canals): CANAL_PLANT_M and CANAL_M, the distance from the plant and from the outfall to the
    nearest OpenStreetMap canal or drain within ``canal_search_m``. CANAL_FLAG: a reported outfall within
-   ``canal_on_m`` of one (it discharges into it); a modelled one when a canal lies within ``canal_near_m`` of the
+   ``canal_on_m`` of one (it discharges into it); a calculated one when a canal lies within ``canal_near_m`` of the
    plant and nearer to it than its outfall (the water may reach the canal first). CANAL_TYPE: that canal's kind.
 6. Reported effluent: W_REPORTED_M3S, W_REPORTED_SRC: UWWTD's uwwWasteWaterTreated (m³ a year, a day for the
    reporters of ``uwwtd_daily_volume``; the first call with a value above 0), else HydroWASTE's WASTE_DIS (m³ a
@@ -68,8 +70,8 @@ from . import osm_canals
 logger = logging.getLogger(__name__)
 GEOD = Geod(ellps="WGS84")
 
-OUT_COLUMNS = ["OUT_SOURCE", "OUT_ID", "OUT_LON", "OUT_LAT", "OUT_DIST_KM", "OUT_N_REPORTED", "DEST_CODE",
-               "DEST_SOURCE"]  # fmt: skip
+OUT_COLUMNS = ["OUT_SOURCE", "OUT_FLAG", "OUT_ID", "OUT_LON", "OUT_LAT", "OUT_WKB", "OUT_DIST_KM", "OUT_N_REPORTED",
+               "DEST_CODE", "DEST_SOURCE"]  # fmt: skip
 # The dilution outfall (step 4); its point also as WKB (hex text), as discharge's FIRST_WKB
 DIL_COLUMNS = ["DIL_CODE", "DIL_WATER", "DIL_HYRIV_ID", "DIL_RIVER_DIS", "DIL_LON", "DIL_LAT", "DIL_WKB",
                "DIL_DIST_KM"]  # fmt: skip
@@ -78,15 +80,15 @@ CANAL_COLUMNS = ["CANAL_FLAG", "CANAL_TYPE", "CANAL_M", "CANAL_PLANT_M"]
 # Every column this stage writes; it also sets HYRIV_ID and RIVER_DIS (the outfall's reach)
 COLUMNS = [*OUT_COLUMNS, *DIL_COLUMNS, *EFFLUENT_COLUMNS, *CANAL_COLUMNS]
 REACH_COLUMNS = ["HYRIV_ID", "RIVER_DIS"]
-# discharge's columns the modelled outfall is read from
-DISCHARGE_INPUTS = ["DIS_TYPE", "DIS_CHECK", "FIRST_HYRIV_ID", "FIRST_LON", "FIRST_LAT", "LARGE_HYRIV_ID",
-                    "LARGE_LON", "LARGE_LAT"]  # fmt: skip
 # The plant's columns: country and effluent (discharge_dilution), its links to the reported data
 LINK_COLUMNS = ["uwwCode", "SOURCE_DS", "SOURCE_ID", "HW_WASTE_ID"]
-MODELLED, REPORTED = "modelled", "reported"
+MODELLED, REPORTED, CALCULATED = "modelled", "reported", "calculated"
 # DEST_CODE set here (the reported ones come from the config)
-RIVER, SEA, INLAND_SINK, CLOSED, UNRESOLVED = "river", "sea", "inland_sink", "closed", "unresolved"
-MAIN_PREFIX = {"first_river": "FIRST", "larger_river": "LARGE"}
+RIVER, LAKE, SEA, INLAND_SINK, CLOSED, UNRESOLVED = "river", "lake", "sea", "inland_sink", "closed", "unresolved"
+# The dilution outfall's water (DIL_WATER) as a modelled destination, and as discharge's path type (an untyped
+# reported outfall without a reach goes to the sea where the dilution outfall does)
+WATER_DESTINATION = {"river": RIVER, "lake": LAKE, "sea": SEA, "sink": INLAND_SINK}
+WATER_TYPE = {"river": dis.RIVER, "lake": dis.RIVER, "sea": dis.SEA, "sink": dis.INLAND_SINK}
 
 
 # --------------------------------------------------------------------------- #
@@ -110,8 +112,8 @@ def choose_reported(truth, cfg):
 
 def destination_of(kind, use, reach, modelled, cfg):
     """DEST_CODE of reported outfalls: their water body type (``reported_destinations``), on land their use
-    (``land_uses``); without a type: river where a reach was found, else sea where downhill reaches the sea
-    (``modelled``), else river."""
+    (``land_uses``); without a type: river where a reach was found, else sea where the calculated outfall is at the
+    sea (``modelled``: discharge's path types), else river."""
     kind = pd.Series(kind, dtype=object).fillna("").astype(str).str.upper().to_numpy()
     use = pd.Series(use, dtype=object).fillna("").astype(str).str.upper().to_numpy()
     reach = np.asarray(reach, dtype=float)
@@ -126,13 +128,17 @@ def destination_of(kind, use, reach, modelled, cfg):
     return out
 
 
-def modelled_destination(dis_type, dis_check):
-    """DEST_CODE of the modelled outfall: river (a river that passed the check, or north of the check's data), sea,
-    inland_sink, or unresolved (the path met no fitting river, or no data)."""
-    dis_type, dis_check = np.asarray(dis_type, dtype=object), np.asarray(dis_check, dtype=object)
-    river_ok = (dis_type == dis.RIVER) & np.isin(dis_check, [dis.PASSED, dis.NOT_NEEDED])
-    return np.select([river_ok, dis_type == dis.SEA, dis_type == dis.INLAND_SINK], [RIVER, SEA, INLAND_SINK],
-                     UNRESOLVED).astype(object)  # fmt: skip
+def dilution_destination(water):
+    """DEST_CODE of the calculated outfall from the dilution outfall's water (DIL_WATER): river, lake, sea,
+    inland_sink; unresolved where it found none (no data, an error)."""
+    water = pd.Series(water, dtype=object).fillna("").astype(str).to_numpy()
+    return np.array([WATER_DESTINATION[w] if w in WATER_DESTINATION else UNRESOLVED for w in water], dtype=object)
+
+
+def dilution_type(water):
+    """discharge's path type (river, sea, inland_sink, none) of the dilution outfall's water (a lake: river)."""
+    water = pd.Series(water, dtype=object).fillna("").astype(str).to_numpy()
+    return np.array([WATER_TYPE[w] if w in WATER_TYPE else dis.NONE for w in water], dtype=object)
 
 
 # --------------------------------------------------------------------------- #
@@ -207,6 +213,15 @@ def reported_plants(points, cfg):
 # --------------------------------------------------------------------------- #
 # The dilution outfall                                                        #
 # --------------------------------------------------------------------------- #
+def wkb_hex(lon, lat):
+    """Points as WKB, hex text (none where a coordinate is missing), as discharge's FIRST_WKB."""
+    lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+    has = np.isfinite(lon) & np.isfinite(lat)
+    out = np.full(len(lon), None, dtype=object)
+    out[has] = shapely.to_wkb(shapely.points(lon[has], lat[has]), hex=True)
+    return out
+
+
 def dilution_outfall(points, px, py, table, dcfg):
     """DIL_COLUMNS and W_M3S (the effluent, m³/s) per plant, index 0..n-1: the dilution outfall
     (``discharge_dilution.assign_dilution``) with its reach's DIS_AV_CMS (``table``: discharge's reach table), its
@@ -220,9 +235,7 @@ def dilution_outfall(points, px, py, table, dcfg):
     out["DIL_RIVER_DIS"] = dv.flows(reach, table)
     out["DIL_LON"], out["DIL_LAT"] = lon, lat
     has = np.isfinite(lon) & np.isfinite(lat)
-    wkb = np.full(len(out), None, dtype=object)
-    wkb[has] = shapely.to_wkb(shapely.points(lon[has], lat[has]), hex=True)
-    out["DIL_WKB"] = wkb
+    out["DIL_WKB"] = wkb_hex(lon, lat)
     dist = np.full(len(out), np.nan)
     both = has & np.isfinite(px) & np.isfinite(py)
     if both.any():
@@ -235,33 +248,30 @@ def dilution_outfall(points, px, py, table, dcfg):
 # --------------------------------------------------------------------------- #
 # Every plant                                                                 #
 # --------------------------------------------------------------------------- #
-def release_columns(plants, discharge, cfg):
+def release_columns(plants, cfg):
     """COLUMNS and REACH_COLUMNS for every plant, index as ``plants``.
 
     ``plants``: GeoDataFrame with ISO_2, LINK_COLUMNS and discharge_dilution's ``size_column``, ``category_column``,
-    ``footprint_area_column``. ``discharge``: DISCHARGE_INPUTS (discharge's columns), one row per plant. ``cfg``:
-    ``outfall_config()``."""
+    ``footprint_area_column``. ``cfg``: ``outfall_config()``."""
     vcfg, dcfg = cfg["validation"], cfg["dilution"]
     points = plants.to_crs(4326).reset_index(drop=True)
     points["WASTE_ID"] = np.arange(len(points))  # for the truth table only
     for column in LINK_COLUMNS:
         points[column] = points[column].astype(object).where(points[column].notna(), None)
-    found = discharge.reset_index(drop=True)
     n = len(points)
     valid = (points.geometry.notna() & ~points.geometry.is_empty).to_numpy()
     px, py = np.full(n, np.nan), np.full(n, np.nan)
     px[valid], py[valid] = points.geometry[valid].x.to_numpy(), points.geometry[valid].y.to_numpy()
+    table = dis.reach_table(dcfg["discharge"])
 
-    # 1. the modelled outfall: discharge's main option (the first river downhill), its end point at the sea or a sink
-    prefix = MAIN_PREFIX[dcfg["discharge"]["main_option"]]
-    river = (found["DIS_TYPE"].astype(str) == dis.RIVER).to_numpy()
-    lon = np.where(river, pd.to_numeric(found[f"{prefix}_LON"], errors="coerce"),
-                   pd.to_numeric(found["FIRST_LON"], errors="coerce")).astype(float)  # fmt: skip
-    lat = np.where(river, pd.to_numeric(found[f"{prefix}_LAT"], errors="coerce"),
-                   pd.to_numeric(found["FIRST_LAT"], errors="coerce")).astype(float)  # fmt: skip
-    reach = np.where(river, dis.reach_ids(found[f"{prefix}_HYRIV_ID"]), np.nan)
-    modelled_type = found["DIS_TYPE"].astype(str).to_numpy(object)
-    dest = modelled_destination(modelled_type, found["DIS_CHECK"].astype(str))
+    # 4 first: the dilution outfall (the calculated outfall) and the modelled effluent
+    dil_out = dilution_outfall(points, px, py, table, dcfg)
+
+    # 1. the calculated outfall: the dilution outfall
+    lon, lat = dil_out["DIL_LON"].to_numpy(float).copy(), dil_out["DIL_LAT"].to_numpy(float).copy()
+    reach = pd.to_numeric(dil_out["DIL_HYRIV_ID"], errors="coerce").to_numpy(float)
+    modelled_type = dilution_type(dil_out["DIL_WATER"])
+    dest = dilution_destination(dil_out["DIL_WATER"])
     dest_source = np.full(n, MODELLED, dtype=object)
     out_source = np.full(n, MODELLED, dtype=object)
     out_id = np.full(n, None, dtype=object)
@@ -275,7 +285,7 @@ def release_columns(plants, discharge, cfg):
     if len(truth):
         counts = truth[~truth["at_plant"].astype(bool)].groupby("plant").size()
         n_reported[counts.index.to_numpy(int)] = counts.to_numpy()
-    if len(at_plant):  # a type reported at the plant itself: where the wastewater goes, at the modelled point
+    if len(at_plant):  # a type reported at the plant itself: where the wastewater goes, at the calculated point
         idx = at_plant.index.to_numpy(int)
         dest[idx] = destination_of(at_plant["kind"], at_plant[dv.USE], reach[idx], modelled_type[idx], cfg)
         dest_source[idx] = REPORTED
@@ -295,8 +305,12 @@ def release_columns(plants, discharge, cfg):
     dest[closed], dest_source[closed] = CLOSED, REPORTED
 
     out = pd.DataFrame(index=range(n))
-    out["OUT_SOURCE"], out["OUT_ID"] = out_source, out_id
+    is_reported = out_source != MODELLED
+    out["OUT_SOURCE"] = out_source
+    out["OUT_FLAG"] = np.where(is_reported, REPORTED, CALCULATED).astype(object)
+    out["OUT_ID"] = out_id
     out["OUT_LON"], out["OUT_LAT"] = lon, lat
+    out["OUT_WKB"] = wkb_hex(lon, lat)
     has_point = np.isfinite(lon) & np.isfinite(lat) & valid
     dist_km = np.full(n, np.nan)
     if has_point.any():
@@ -306,12 +320,10 @@ def release_columns(plants, discharge, cfg):
     out["DEST_CODE"], out["DEST_SOURCE"] = dest, dest_source
 
     # 3. the outfall's reach
-    table = dis.reach_table(dcfg["discharge"])
     out["HYRIV_ID"] = pd.array(pd.Series(reach).round(), dtype="Int64")
     out["RIVER_DIS"] = dv.flows(reach, table)
 
-    # 4. the dilution outfall and the modelled effluent
-    dil_out = dilution_outfall(points, px, py, table, dcfg)
+    # 4. the dilution outfall's own columns, the modelled effluent
     for column in DIL_COLUMNS:
         out[column] = dil_out[column].to_numpy()
     out["W_M3S"] = dil_out["W_M3S"].to_numpy()
@@ -324,7 +336,6 @@ def release_columns(plants, discharge, cfg):
                                           search, ccfg)  # fmt: skip
     out["CANAL_M"] = np.round(at_outfall_canal["m"].to_numpy(float), 1)
     out["CANAL_PLANT_M"] = np.round(at_plant_canal["m"].to_numpy(float), 1)
-    is_reported = out_source != MODELLED
     on_canal = is_reported & (out["CANAL_M"].to_numpy() <= float(cfg["canal_on_m"]))
     plant_m = out["CANAL_PLANT_M"].to_numpy()
     nearer = ~np.isfinite(dist_km) | (plant_m < dist_km * 1000)
@@ -337,7 +348,7 @@ def release_columns(plants, discharge, cfg):
     out["W_REPORTED_M3S"] = reported["W_REPORTED_M3S"].to_numpy()
     out["W_REPORTED_SRC"] = reported["W_REPORTED_SRC"].to_numpy()
     logger.info("outfalls: %s; destinations: %s; canal flag: %d; reported effluent: %s",
-                out["OUT_SOURCE"].value_counts().to_dict(),
+                out["OUT_FLAG"].value_counts().to_dict(),
                 (out["DEST_CODE"] + " (" + out["DEST_SOURCE"] + ")").value_counts().to_dict(),
                 int(out["CANAL_FLAG"].sum()), out["W_REPORTED_SRC"].value_counts().to_dict())  # fmt: skip
     out.index = plants.index
@@ -386,7 +397,8 @@ def release_report(out):
         + ")"
     )
     parts = [s.fillna("none").value_counts().rename("plants").rename_axis("value").reset_index().assign(column=c)
-             for c, s in (("OUT_SOURCE", out["OUT_SOURCE"]), ("DEST_CODE", dest), ("CANAL_FLAG", flag),
+             for c, s in (("OUT_SOURCE", out["OUT_SOURCE"]), ("OUT_FLAG", out["OUT_FLAG"]), ("DEST_CODE", dest),
+                          ("CANAL_FLAG", flag),
                           ("CANAL_TYPE", out["CANAL_TYPE"]), ("W_REPORTED_SRC", out["W_REPORTED_SRC"]),
                           ("DIL_CODE", out["DIL_CODE"]), ("DIL_WATER", out["DIL_WATER"]))]  # fmt: skip
     return pd.concat(parts, ignore_index=True)
@@ -402,9 +414,9 @@ def patch_release(cfg, release_cfg, dry_run):
     path, layers = release_cfg["paths"]["release_filepath"], release_cfg["layers"]
     dcfg = cfg["dilution"]
     needed = ["WASTE_ID", "ISO_2", *LINK_COLUMNS, dcfg["size_column"], dcfg["category_column"],
-              dcfg["footprint_area_column"], *DISCHARGE_INPUTS]  # fmt: skip
+              dcfg["footprint_area_column"]]  # fmt: skip
     plants = gpd.read_file(path, layer=layers["points"], columns=needed, engine="pyogrio")
-    found = release_columns(plants, plants[DISCHARGE_INPUTS], cfg)
+    found = release_columns(plants, cfg)
     report = release_report(found)
     check = effluent_check(found, plants["ISO_2"], pd.to_numeric(plants[dcfg["size_column"]], errors="coerce"), cfg)
     with pd.option_context("display.width", 200, "display.max_rows", 800, "display.float_format", "{:.3f}".format):

@@ -52,7 +52,7 @@ def _outfalls(layer):
     n = len(layer)
     out = pd.DataFrame({c: [None] * n for c in [*of.COLUMNS, *of.REACH_COLUMNS]}, index=layer.index)
     out["DIL_DIST_KM"] = np.arange(n, dtype=float)
-    out["DIL_CODE"], out["OUT_SOURCE"], out["DEST_CODE"] = "riverbank", "UWWTD", "river"
+    out["DIL_CODE"], out["OUT_SOURCE"], out["OUT_FLAG"], out["DEST_CODE"] = "riverbank", "UWWTD", "reported", "river"
     out["HYRIV_ID"] = pd.array([30_000 + x for x in range(n)], dtype="Int64")
     return out
 
@@ -154,8 +154,8 @@ def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeyp
         seen["points"] = points
         return _discharge(layer)[dis.OUTPUT_COLUMNS].reset_index(drop=True)
 
-    def fake_outfalls(plants, discharge, out_cfg):
-        seen["outfall_plants"], seen["outfall"], seen["cfg"] = plants, discharge, out_cfg
+    def fake_outfalls(plants, out_cfg):
+        seen["outfall_plants"], seen["cfg"] = plants, out_cfg
         return _outfalls(layer).reset_index(drop=True)
 
     monkeypatch.setattr(rx, "assign_discharge", fake_assign)
@@ -194,12 +194,13 @@ def test_main_traces_the_plant_points_before_loading_the_layer(tmp_path, monkeyp
     assert plants["uwwCode"].tolist()[3] == "DETP_1" and pd.isna(plants["uwwCode"].tolist()[8])  # '<NA>': none
     assert plants["SOURCE_DS"].tolist()[8] == "CA_WSER" and plants["SOURCE_ID"].tolist()[8] == "24705"
     assert plants["HW_WASTE_ID"].tolist()[5] == "25391.0"
-    assert list(seen["outfall"].columns) == of.DISCHARGE_INPUTS  # the modelled outfall: discharge's columns
     assert {"validation", "dilution", "canals"} <= set(seen["cfg"])
     points = gpd.read_file(target, layer=cfg["layers"]["points"])
     assert sorted(points["HYRIV_ID"].tolist()) == [30_000 + x for x in range(len(layer))]  # the outfall's reach
     by = points.set_index("HYRIV_ID")
     assert [by.loc[30_000 + x, "DIL_DIST_KM"] for x in range(len(layer))] == list(range(len(layer)))
-    assert (points["OUT_SOURCE"] == "UWWTD").all() and sorted(points["FIRST_HYRIV_ID"]) == sorted(
-        20_000 + x for x in range(len(layer))
+    assert (
+        (points["OUT_FLAG"] == "reported").all()
+        and (points["OUT_SOURCE"] == "UWWTD").all()
+        and sorted(points["FIRST_HYRIV_ID"]) == sorted(20_000 + x for x in range(len(layer)))
     )

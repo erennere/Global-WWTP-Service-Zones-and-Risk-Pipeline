@@ -87,11 +87,14 @@ def world(tmp_path):
 @pytest.mark.real_atomic_output
 def test_reported_outfalls_first_with_their_destination_canal_and_effluent(tmp_path):
     cfg, _, plants, discharge = world(tmp_path)
-    out = of.release_columns(plants, discharge[of.DISCHARGE_INPUTS], cfg)
+    out = of.release_columns(plants, cfg)
     assert list(out.columns) == [*of.COLUMNS, *of.REACH_COLUMNS] and out.index.equals(plants.index)
     by = out.set_axis([p[0] for p in PLANTS])
     # DE1 reports its outfall on T: the release's outfall is the reported one, its reach T
     assert (by.loc["DE1", "OUT_SOURCE"], by.loc["DE1", "OUT_ID"], by.loc["DE1", "HYRIV_ID"]) == ("UWWTD", "o1", 5)
+    assert by.loc["DE1", "OUT_FLAG"] == "reported"
+    point = shapely.from_wkb(by.loc["DE1", "OUT_WKB"])
+    assert (point.x, point.y) == (pytest.approx(by.loc["DE1", "OUT_LON"]), pytest.approx(by.loc["DE1", "OUT_LAT"]))
     assert (by.loc["DE1", "DEST_CODE"], by.loc["DE1", "DEST_SOURCE"]) == ("river", "reported")
     assert by.loc["DE1", "OUT_DIST_KM"] == pytest.approx(0.89, abs=0.03) and by.loc["DE1", "OUT_N_REPORTED"] == 1
     # DE4: downhill reaches T, but the plant reports M: reported first
@@ -116,12 +119,14 @@ def test_reported_outfalls_first_with_their_destination_canal_and_effluent(tmp_p
     assert by.loc["DE1", "DIL_DIST_KM"] == pytest.approx(km, abs=0.001)
     assert by["W_M3S"].tolist() == pytest.approx([w] * len(by))
     assert not {"Q_MEAN", "DF_WG22", "UPA_KM2"} & set(out.columns)  # the river flow is out of the release
-    # DE3 reports freshwater at the plant itself: the modelled outfall (M), the reported destination
-    assert (by.loc["DE3", "OUT_SOURCE"], by.loc["DE3", "HYRIV_ID"], by.loc["DE3", "DEST_CODE"]) == (
-        "modelled",
-        2,
-        "river",
-    )
+    # without a reported outfall away from the plant the outfall is the calculated one, the dilution outfall
+    calculated = by["OUT_FLAG"] == "calculated"
+    assert set(by.index[calculated]) == {"DE3", "DE6", "HW"} and (by.loc[calculated, "OUT_SOURCE"] == "modelled").all()
+    assert by.loc[calculated, "OUT_LON"].tolist() == pytest.approx(by.loc[calculated, "DIL_LON"].tolist())
+    assert by.loc[calculated, "OUT_LAT"].tolist() == pytest.approx(by.loc[calculated, "DIL_LAT"].tolist())
+    assert by.loc[calculated, "HYRIV_ID"].tolist() == by.loc[calculated, "DIL_HYRIV_ID"].tolist()
+    # DE3 reports freshwater at the plant itself: the calculated outfall, the reported destination
+    assert (by.loc["DE3", "OUT_SOURCE"], by.loc["DE3", "DEST_CODE"]) == ("modelled", "river")
     assert by.loc["DE3", "DEST_SOURCE"] == "reported" and by.loc["DE3", "OUT_N_REPORTED"] == 0
     # DE5: on land, for irrigation: no river
     assert (by.loc["DE5", "OUT_SOURCE"], by.loc["DE5", "DEST_CODE"]) == ("UWWTD", "irrigation")
@@ -186,11 +191,17 @@ def test_destinations_reported_and_modelled():
                             [5, np.nan, np.nan, np.nan, np.nan, np.nan, 5, np.nan, np.nan],
                             ["river", "river", "river", "river", "river", "river", "sea", "sea", "river"], cfg)  # fmt: skip
     assert got.tolist() == ["river", "estuary", "sea", "irrigation", "infiltration", "land", "river", "sea", "river"]
-    modelled = of.modelled_destination(
-        [dis.RIVER, dis.RIVER, dis.RIVER, dis.SEA, dis.INLAND_SINK, dis.NONE, dis.NONE],
-        [dis.PASSED, dis.NOT_NEEDED, dis.FAILED, dis.NO_RIVER, dis.NO_RIVER, dis.NO_DATA, dis.ERROR],
-    )
-    assert modelled.tolist() == ["river", "river", "unresolved", "sea", "inland_sink", "unresolved", "unresolved"]
+    # the calculated outfall's destination and path type from the dilution outfall's water
+    water = ["river", "lake", "sea", "sink", "none", None]
+    assert of.dilution_destination(water).tolist() == [
+        "river",
+        "lake",
+        "sea",
+        "inland_sink",
+        "unresolved",
+        "unresolved",
+    ]
+    assert of.dilution_type(water).tolist() == [dis.RIVER, dis.RIVER, dis.SEA, dis.INLAND_SINK, dis.NONE, dis.NONE]
 
 
 @pytest.mark.real_atomic_output  # both layers go to a new file that replaces the old one
@@ -234,8 +245,10 @@ def test_the_release_file_gets_the_outfall_columns_in_place(tmp_path):
         ]
         assert p["CANAL_FLAG"].tolist() == [False, False, False, False, False, True, True, False]
     report = pd.read_csv(tmp_path / "report.csv")
-    assert {"OUT_SOURCE", "DEST_CODE", "CANAL_FLAG", "CANAL_TYPE", "W_REPORTED_SRC", "DIL_CODE",
+    assert {"OUT_SOURCE", "OUT_FLAG", "DEST_CODE", "CANAL_FLAG", "CANAL_TYPE", "W_REPORTED_SRC", "DIL_CODE",
             "DIL_WATER"} == set(report["column"])  # fmt: skip
+    assert report[report["column"] == "OUT_FLAG"].set_index("value")["plants"].to_dict() == {"reported": 5,
+                                                                                            "calculated": 3}  # fmt: skip
     assert report[report["column"] == "DIL_CODE"]["plants"].sum() == len(plants)
     assert p["DIL_CODE"].notna().all() and p["DIL_WKB"].tolist() == a["DIL_WKB"].tolist()
     counts = report[report["column"] == "OUT_SOURCE"].set_index("value")["plants"]

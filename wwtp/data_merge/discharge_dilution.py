@@ -36,6 +36,11 @@ For every plant:
    arc-second data end: the same on
    the 15 arc-second grid, on which HydroRIVERS was drawn: a channel is a cell with a reach, its flow WaterGAP 3
    pinned on the reaches (watergap3) or its DIS_AV_CMS (hydrorivers).
+8. Large plants (Eren, 9 Dec 2026, after the validation of 8 Dec): a plant serving at least ``large_plant_people``
+   (``size_column``) goes to the largest river downstream within ``large_plant_km`` of it instead (discharge's
+   larger river at that radius, from the first river downhill; code large_plant): its point on that reach nearest
+   to the plant, DIL_PATH_KM its distance from the plant, DIL_Q its DIS_AV_CMS (HydroRIVERS) and DIL_DF with it.
+   Where the downhill path ends at the sea or in a sink first: its end point there (sea, sink).
 
 Columns (``OUTPUT_COLUMNS``): DIL_CODE (above, no_data without a start cell, error when the block failed),
 DIL_WATER (river, lake, sea, sink, none), DIL_LON / DIL_LAT the outfall, DIL_PATH_KM the path (or the distance
@@ -87,8 +92,9 @@ OUTPUT_COLUMNS = ["DIL_CODE", "DIL_WATER", "DIL_LON", "DIL_LAT", "DIL_PATH_KM", 
 NUMERIC = ["DIL_LON", "DIL_LAT", "DIL_PATH_KM", "DIL_HYRIV_ID", "DIL_Q", "DIL_Q_LOW", *MONTH_COLUMNS, "DIL_Q_WG22",
            "DIL_UPA", "DIL_W", "DIL_QMIN", "DIL_DF", "DIL_DF_LOW"]  # fmt: skip
 # DIL_CODE: how the outfall was found
-HEAVY, BANK, FLOW, LAKE_COAST, SINK, CAP, NO_DATA, ERROR = (
-    "heavy_adjacent", "riverbank", "flow_path", "lake_or_coast", "sink", "cap_reached", "no_data", "error"
+HEAVY, BANK, FLOW, LAKE_COAST, SINK, CAP, NO_DATA, ERROR, LARGE = (
+    "heavy_adjacent", "riverbank", "flow_path", "lake_or_coast", "sink", "cap_reached", "no_data", "error",
+    "large_plant",
 )  # fmt: skip
 # DIL_WATER: what it discharges into; the water mask holds 1 for a lake, 2 for the sea
 RIVER, LAKE, SEA, INLAND, NONE = "river", "lake", "sea", "sink", "none"
@@ -651,12 +657,47 @@ def assign_dilution(plants, cfg):
     for c in NUMERIC:
         out[c] = pd.to_numeric(out[c], errors="coerce").astype(float)
     out["DIL_W"], out["DIL_QMIN"] = inputs["w"].to_numpy(), inputs["qmin"].to_numpy()
+    size = pd.to_numeric(plants[cfg["size_column"]], errors="coerce").to_numpy(float)
+    large_plants(out, pts, valid & (size >= float(cfg["large_plant_people"])), cfg)
     out.index = plants.index
     logger.info("option 3 codes: %s; flow at the outfalls: %s; grids: %s", out["DIL_CODE"].value_counts().to_dict(),
                 out["DIL_FLOW"].value_counts().to_dict(), out["DIL_GRID"].value_counts().to_dict())  # fmt: skip
     if pins:
         logger.info("WaterGAP 3 pins (all windows): %s", rf.pin_summary(pins))
     return out
+
+
+def large_plants(out, pts, big, cfg):
+    """Step 8 in place on ``out`` (OUTPUT_COLUMNS, positions as ``pts``, the plants' EPSG:4326 points): the plants
+    ``big`` go to the largest river downstream within ``large_plant_km`` (discharge.assign at that radius)."""
+    logger.info("large plants (at least %s people): %d to the largest river within %g km",
+                f"{float(cfg['large_plant_people']):,.0f}", int(big.sum()), float(cfg["large_plant_km"]))  # fmt: skip
+    if not big.any():
+        return
+    found = dis.assign(pts[big].reset_index(drop=True),
+                       {**cfg["discharge"], "larger_river_radius_km": float(cfg["large_plant_km"])})  # fmt: skip
+    kind = found["DIS_TYPE"].astype(str).to_numpy()
+    on_river = found["LARGE_HYRIV_ID"].notna().to_numpy()
+    num = {c: pd.to_numeric(found[c], errors="coerce").to_numpy(float)
+           for c in ("LARGE_LON", "LARGE_LAT", "FIRST_LON", "FIRST_LAT", "LARGE_HYRIV_ID", "LARGE_RIVER_DIS",
+                     "LARGE_DIST_KM", "DIS_PATH_KM")}  # fmt: skip
+    idx = np.flatnonzero(big)
+    w = out["DIL_W"].to_numpy(float)[idx]
+    q = np.where(on_river, num["LARGE_RIVER_DIS"], np.nan)
+    for column in [c for c in NUMERIC if c not in ("DIL_W", "DIL_QMIN")]:
+        out.loc[out.index[idx], column] = np.nan
+    out.loc[out.index[idx], "DIL_CODE"] = LARGE
+    out.loc[out.index[idx], "DIL_WATER"] = np.where(on_river, RIVER, np.select(
+        [kind == dis.SEA, kind == dis.INLAND_SINK], [SEA, INLAND], NONE)).astype(object)  # fmt: skip
+    out.loc[out.index[idx], "DIL_LON"] = np.where(on_river, num["LARGE_LON"], num["FIRST_LON"])
+    out.loc[out.index[idx], "DIL_LAT"] = np.where(on_river, num["LARGE_LAT"], num["FIRST_LAT"])
+    out.loc[out.index[idx], "DIL_HYRIV_ID"] = np.where(on_river, num["LARGE_HYRIV_ID"], np.nan)
+    out.loc[out.index[idx], "DIL_PATH_KM"] = np.where(on_river, num["LARGE_DIST_KM"], num["DIS_PATH_KM"])
+    out.loc[out.index[idx], "DIL_Q"] = q
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out.loc[out.index[idx], "DIL_DF"] = np.where(np.isfinite(q) & (w > 0), (q + w) / w, np.nan)
+    out.loc[out.index[idx], "DIL_FLOW"] = np.where(on_river, "hydrorivers", None).astype(object)
+    out.loc[out.index[idx], "DIL_GRID"] = None
 
 
 def setup(cfg):

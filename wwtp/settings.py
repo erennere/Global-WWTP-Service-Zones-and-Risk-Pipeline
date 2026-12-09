@@ -519,6 +519,8 @@ class DischargeDilution(Section):
     cap_km: list[PositiveFloat] = Field(min_length=2)
     flow_source: Literal["hydrorivers", "watergap3"]
     min_lake_km2: NonNegativeFloat
+    large_plant_people: PositiveFloat
+    large_plant_km: PositiveFloat
     reach_snap_m: PositiveFloat
     block_deg: PositiveFloat
     paths: Paths
@@ -651,8 +653,6 @@ class DischargeValidation(Section):
     snap_m: PositiveFloat
     nearest_reach_max_m: PositiveFloat
     radii_km: list[NonNegativeFloat] = Field(min_length=1)
-    large_plant_people: PositiveFloat
-    large_plant_radii_km: list[PositiveFloat] = Field(min_length=1)
     flow_factor: Annotated[float, Field(gt=1)]
     paths: Paths
 

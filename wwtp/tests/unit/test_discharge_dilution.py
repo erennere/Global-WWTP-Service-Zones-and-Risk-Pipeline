@@ -77,7 +77,7 @@ def plants(*rows):
 
 
 def test_small_plants_stop_at_the_creek_large_ones_go_on_to_the_river(tmp_path):
-    cfg = setup(tmp_path)
+    cfg = setup(tmp_path, large_plant_people=1e9)  # the dilution rule alone (no large-plant step)
     out = dil.assign_dilution(plants((10, 2, 1000, 5, 0), (10, 3, 500_000, 5, 0), (10, 14, 1000, 5, 0)), cfg)
     small, large, bank = out.iloc[0], out.iloc[1], out.iloc[2]
     w = 1000 * RATE / 1000 / 86400
@@ -94,6 +94,27 @@ def test_small_plants_stop_at_the_creek_large_ones_go_on_to_the_river(tmp_path):
     assert bank["DIL_CODE"] == dil.BANK and bank["DIL_PATH_KM"] == pytest.approx(3 * 0.0596, rel=0.02)
 
 
+def test_large_plants_go_to_the_largest_river_within_large_plant_km(tmp_path):
+    """500,000 people (at least large_plant_people): the largest river downstream within large_plant_km instead of
+    the dilution rule's outfall on M. Within 1 km of the plant there is none but T, 14 cells east (the first river,
+    beyond the radius, is kept); within 10 km reach 3, below M, which T joins. The small plant keeps the dilution
+    rule."""
+    pts = plants((10, 3, 500_000, 5, 0), (10, 2, 1000, 5, 0))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    out = dil.assign_dilution(pts, setup(tmp_path / "a", large_plant_km=1))
+    large, small = out.iloc[0], out.iloc[1]
+    assert (large["DIL_CODE"], large["DIL_WATER"], large["DIL_HYRIV_ID"]) == (dil.LARGE, dil.RIVER, 5)
+    assert large["DIL_LON"] == pytest.approx(lon3(17), abs=dis.RES_3S) and large["DIL_FLOW"] == "hydrorivers"
+    assert large["DIL_PATH_KM"] == pytest.approx(14 * 0.0927 * np.cos(np.radians(lat3(10))), rel=0.05)
+    w = 500_000 * RATE / 1000 / 86400
+    assert large["DIL_Q"] == pytest.approx(0.5) and large["DIL_DF"] == pytest.approx((0.5 + w) / w)  # T's DIS_AV_CMS
+    assert large["DIL_W"] == pytest.approx(w) and pd.isna(large["DIL_Q_LOW"])
+    assert small["DIL_CODE"] == dil.FLOW and small["DIL_LON"] == pytest.approx(lon3(17))
+    large10 = dil.assign_dilution(pts, setup(tmp_path / "b", large_plant_km=10)).iloc[0]
+    assert (large10["DIL_CODE"], large10["DIL_HYRIV_ID"], large10["DIL_Q"]) == (dil.LARGE, 3, 52.0)  # below M
+
+
 def test_the_cap_keeps_a_small_plant_on_its_creek_with_low_dilution(tmp_path):
     cfg = setup(tmp_path, df_min=1000)  # 1,500 people would need 3.5 m³/s; the cap of the class is 2 km
     row = dil.assign_dilution(plants((10, 2, 1500, 5, 0)), cfg).iloc[0]
@@ -104,7 +125,7 @@ def test_the_cap_keeps_a_small_plant_on_its_creek_with_low_dilution(tmp_path):
 def test_heavy_industry_goes_to_the_large_river_lakes_and_the_sea(tmp_path):
     lake = box(lon3(48) - dis.RES_3S / 2, lat3(45), lon3(50) + dis.RES_3S / 2, lat3(40))  # 3 x 6 cells east of M
     small = box(lon3(53), lat3(30), lon3(54), lat3(29))  # below min_lake_km2
-    cfg = setup(tmp_path, lakes=[(lake, 1.5), (small, 0.01)])
+    cfg = setup(tmp_path, lakes=[(lake, 1.5), (small, 0.01)], large_plant_people=1e9)  # the dilution rule alone
     out = dil.assign_dilution(plants((10, 30, 1000, 4, 0), (10, 30, 1000, 5, 0), (42, 59, 1000, 5, 0),
                                      (57, 42, 20_000_000, 5, 0)), cfg)  # fmt: skip
     heavy, municipal, lake_plant, coast = out.iloc[0], out.iloc[1], out.iloc[2], out.iloc[3]
@@ -120,7 +141,7 @@ def test_heavy_industry_goes_to_the_large_river_lakes_and_the_sea(tmp_path):
 
 def test_north_of_the_3_arc_second_data_the_15_arc_second_grid(tmp_path):
     d = np.full((60, 60), 255, np.uint8)  # no 3 arc-second data: the 15 arc-second land, everything east
-    cfg = setup(tmp_path, d=d)
+    cfg = setup(tmp_path, d=d, large_plant_people=1e9)  # the dilution rule alone
     out = dil.assign_dilution(plants((10, 2, 1000, 5, 0), (10, 30, 500_000, 5, 0)), cfg)
     creek, river = out.iloc[0], out.iloc[1]
     assert creek["DIL_GRID"] == "15s" and creek["DIL_CODE"] in (dil.FLOW, dil.BANK)

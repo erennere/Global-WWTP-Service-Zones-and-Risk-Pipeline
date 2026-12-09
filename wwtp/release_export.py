@@ -25,9 +25,10 @@ As the first release (Desktop/log/column_trim.ipynb, Sep 2026), with these chang
   ``wwtp.data_merge.discharge`` (section ``discharge``), computed from the plant points: HYRIV_ID and
   RIVER_DIS are now ours for every plant; HydroWASTE's own are HW_HYRIV_ID and HW_RIVER_DIS (``renames``).
 - The plant's outfall (Eren, 3 Dec 2026, after Hanh Nguyen's points): OUT_SOURCE to CANAL_PLANT_M
-  (``wwtp.data_merge.outfall.release_columns``): a reported outfall first, else the first river downhill of the
-  discharge columns; where the wastewater goes (DEST_CODE), the river flow and dilution there (WaterGAP 3's values
-  NaN outside its area), the reported effluent and a canal flag. HYRIV_ID and RIVER_DIS name the outfall's reach.
+  (``wwtp.data_merge.outfall.release_columns``): a reported outfall first, else the calculated one (the dilution
+  outfall; OUT_FLAG reported / calculated, OUT_WKB its point; Eren, 9 Dec 2026); where the wastewater goes
+  (DEST_CODE), the dilution outfall's own columns (DIL_*), the effluent and a canal flag. HYRIV_ID and RIVER_DIS name
+  the outfall's reach.
 - ``weights`` (``weights_from_size``): the Voronoi weight the run used, sqrt(plant size in people), normalised
   within the plant's basin (``HYBAS_ID``), as the format's documentation describes the column. The layer's
   own ``weights`` hold 1/n for weight_method size. The sizes are recomputed with the variant's settings, and
@@ -54,7 +55,7 @@ from shapely import from_wkt, to_wkt
 from .data_merge.discharge import OUTPUT_COLUMNS as DISCHARGE_COLUMNS
 from .data_merge.discharge import assign as assign_discharge
 from .data_merge.outfall import COLUMNS as OUTFALL_COLUMNS
-from .data_merge.outfall import DISCHARGE_INPUTS, LINK_COLUMNS, REACH_COLUMNS, outfall_config
+from .data_merge.outfall import LINK_COLUMNS, REACH_COLUMNS, outfall_config
 from .data_merge.outfall import release_columns as assign_outfalls
 from .pipelines import create_pop_output_paths
 from .service_areas.size import calculate_buffer, plant_size_people
@@ -228,8 +229,7 @@ def main():
                            crs=pyogrio.read_info(source)["crs"])  # fmt: skip
     discharge = assign_discharge(plants, load_config(script_name="discharge"))
     plant_table = pd.concat([table[inputs], links(table, cfg)], axis=1)
-    outfalls = assign_outfalls(gpd.GeoDataFrame(plant_table, geometry=plants.to_numpy(), crs=plants.crs),
-                               discharge[DISCHARGE_INPUTS], out_cfg)  # fmt: skip
+    outfalls = assign_outfalls(gpd.GeoDataFrame(plant_table, geometry=plants.to_numpy(), crs=plants.crs), out_cfg)
     discharge = discharge.drop(columns=REACH_COLUMNS)
     discharge = pd.concat([discharge, outfalls.set_axis(discharge.index)], axis=1)
     del table, plants, outfalls, plant_table

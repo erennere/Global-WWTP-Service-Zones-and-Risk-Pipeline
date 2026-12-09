@@ -36,9 +36,8 @@ Candidates, each with a reach, a point and a type (river / sea / inland_sink / n
 - ``nearest_reach``: the HydroRIVERS reach nearest to the plant (within ``nearest_reach_max_m``), at its point
   closest to the plant: what plain snapping gives.
 - ``mixed``: downhill decides sea or inland sink (``radius_0km``); a river: the nearest reach.
-- ``dilution_large_<r>km``: option 3 with an extra rule for large plants (Eren, 8 Dec 2026): a plant serving at least
-  ``large_plant_people`` goes to the largest river downstream within r km (our method's larger river), the rest keep
-  option 3's outfall; r of ``large_plant_radii_km``. Summary group "people served": below / above that size.
+  Plants serving at least discharge_dilution's ``large_plant_people`` go to the largest river downstream within its
+  ``large_plant_km`` (Eren, 9 Dec 2026; code large_plant). Summary group "people served": below / above that size.
 - ``dilution``: option 3 (section discharge_dilution, wwtp/data_merge/discharge_dilution.py): where the river
   dilutes the plant's effluent at least df_min times, within a path cap by plant size; its reach is the one
   nearest to its outfall within ``snap_m`` (as for the real outfalls). plants.csv also holds each plant's option
@@ -53,10 +52,11 @@ DIS_AV_CMS). Summaries for all plants, per water body type, per country and for 
 outfall for (head to head). No WaterGAP 3 flows (Eren, 8 Dec 2026: WaterGAP 3 and its downscaling are not needed).
 
 Hanh Nguyen's points (3 Dec 2026; section outfall, wwtp/data_merge/outfall.py): ``modelled_destination`` per plant
-(the first river downhill: river, sea, inland_sink, unresolved; a summary group); canal_check.csv: the canal flag
+(the dilution outfall's, as the release's calculated outfall: river, lake, sea, inland_sink, unresolved; a summary
+group); canal_check.csv: the canal flag
 (OpenStreetMap canals and drains, osm_canals) against the plants whose real outfall lies on a canal (within the
 outfall's ``canal_on_m``): per distance of ``canal_check_m`` the plants flagged, precision and recall, and the share
-of first rivers on the real outfall's reach by flag; destination_check.csv: UWWTD's reported destination against
+of calculated outfalls on the real outfall's reach by flag; destination_check.csv: UWWTD's reported destination against
 the modelled one, plants per pair.
 
 Writes ``paths.output_dir``/plants.csv (one row per plant and candidate), summary.csv, canal_check.csv,
@@ -478,29 +478,6 @@ def dilution(points, cfg):
     return cand, found, line
 
 
-def large_plants(points, option3, people, radii, cfg):
-    """Option 3 with an extra rule for large plants (Eren, 8 Dec 2026): a plant serving at least
-    ``large_plant_people`` (``people``) goes to the largest river downstream within r km of it (our method's larger
-    river, traced from the first river downhill; ``radii`` holds the radii traced already), every other plant keeps
-    option 3's outfall (``option3``). One candidate dilution_large_<r>km per r of ``large_plant_radii_km``."""
-    big = (people >= float(cfg["large_plant_people"])).to_numpy()
-    logger.info("large plants (at least %s people): %d of %d", f"{float(cfg['large_plant_people']):,.0f}",
-                int(big.sum()), len(points))  # fmt: skip
-    out = {}
-    for r in cfg["large_plant_radii_km"]:
-        cand = option3.copy()
-        if big.any():
-            traced = radii[r] if r in radii else ours(points.geometry[big], cfg, r)
-            idx = points.index[big]
-            for column in ("reach", "lon", "lat", "type"):
-                cand[column] = cand[column].astype(object)
-                cand.loc[idx, column] = traced.loc[idx, column].astype(object).to_numpy()
-            cand["reach"] = pd.to_numeric(cand["reach"], errors="coerce").astype(option3["reach"].dtype)
-            cand["lon"], cand["lat"] = cand["lon"].astype(float), cand["lat"].astype(float)
-        out[f"dilution_large_{float(r):g}km"] = cand
-    return out
-
-
 def mixed(first, near):
     """The mixed option: downhill decides sea or inland sink (``first``, radius 0); a river: the nearest reach."""
     out = near.copy()
@@ -562,7 +539,8 @@ def flows(reaches, table):
 
 def summarize(plants, cfg):
     """Shares and medians per candidate and group (all, head to head with HydroWASTE, water body type, country,
-    option 3's code of the plant, modelled destination, people served below or above ``large_plant_people``)."""
+    option 3's code of the plant, modelled destination (the dilution outfall's), people served below or above
+    discharge_dilution's ``large_plant_people``)."""
     factor = np.log10(float(cfg["flow_factor"]))
     hw = plants[(plants["candidate"] == "hydrowaste") & (plants["type"] != dis.NONE)]["plant"]
     groups = [("all", "all", plants), ("head to head with HydroWASTE", "all", plants[plants["plant"].isin(hw)])]
@@ -570,7 +548,7 @@ def summarize(plants, cfg):
     groups += [("country", k, g) for k, g in plants.groupby(plants["ISO_2"].astype(str))]
     groups += [("option 3 code", k, g) for k, g in plants.groupby(plants["dilution_code"].astype(str))]
     groups += [("modelled destination", k, g) for k, g in plants.groupby(plants["modelled_destination"].astype(str))]
-    limit = float(cfg["large_plant_people"])
+    limit = float(cfg["dilution"]["large_plant_people"])
     size = np.where(plants["people"] >= limit, f">={limit:,.0f}", f"<{limit:,.0f}")
     groups += [("people served", k, g) for k, g in plants.groupby(size)]
     rows = []
@@ -593,13 +571,14 @@ def summarize(plants, cfg):
     return pd.DataFrame(rows)
 
 
-def canal_check(truth, points, first, cfg):
+def canal_check(truth, points, calculated, cfg):
     """How well the canal flag (section outfall) finds the plants whose real outfall lies on a canal or drain
     (osm_canals): per plant its real outfall as outfall chooses it (away from the plant, into surface water or of
-    no type), on a canal within ``canal_on_m``. The modelled flag at each distance of ``canal_check_m``: a canal
-    within it of the plant and nearer to the plant than the first river downhill (``first``: radius 0). Rows: per
-    distance the plants, those on a canal, those flagged, precision and recall; then the share of plants whose
-    first river is the real outfall's reach (same_reach), by flag (at ``canal_near_m``) and by canal."""
+    no type), on a canal within ``canal_on_m``. The calculated flag at each distance of ``canal_check_m``: a canal
+    within it of the plant and nearer to the plant than the calculated outfall (``calculated``: the dilution
+    outfall, as the release's; reach, lon, lat). Rows: per distance the plants, those on a canal, those flagged,
+    precision and recall; then the share of plants whose calculated outfall is on the real outfall's reach
+    (same_reach), by flag (at ``canal_near_m``) and by canal."""
     from . import outfall
 
     ocfg, ccfg = cfg["outfall"], cfg["canals"]
@@ -614,12 +593,12 @@ def canal_check(truth, points, first, cfg):
     px, py = points.geometry.x.to_numpy()[idx], points.geometry.y.to_numpy()[idx]
     at_plant = osm_canals.nearest(px, py, search, ccfg)["m"].to_numpy(float)
     on = at_outfall.to_numpy(float) <= float(ocfg["canal_on_m"])
-    flon = first["lon"].reindex(points.index[idx]).to_numpy(float)
-    flat = first["lat"].reindex(points.index[idx]).to_numpy(float)
-    to_first = np.full(idx.size, np.nan)
+    flon = calculated["lon"].reindex(points.index[idx]).to_numpy(float)
+    flat = calculated["lat"].reindex(points.index[idx]).to_numpy(float)
+    to_calculated = np.full(idx.size, np.nan)
     has = np.isfinite(flon) & np.isfinite(flat)
-    to_first[has] = GEOD.inv(px[has], py[has], flon[has], flat[has])[2]
-    nearer = ~np.isfinite(to_first) | (at_plant < to_first)
+    to_calculated[has] = GEOD.inv(px[has], py[has], flon[has], flat[has])[2]
+    nearer = ~np.isfinite(to_calculated) | (at_plant < to_calculated)
     rows = []
     for limit in [float(m) for m in ocfg["canal_check_m"]]:
         flagged = (at_plant <= limit) & nearer
@@ -628,7 +607,7 @@ def canal_check(truth, points, first, cfg):
                      "on_canal": int(on.sum()), "flagged": int(flagged.sum()),
                      "precision": hit / flagged.sum() if flagged.any() else np.nan,
                      "recall": hit / on.sum() if on.any() else np.nan, "same_reach": np.nan})  # fmt: skip
-    rel = first.reindex(points.index[idx])
+    rel = calculated.reindex(points.index[idx])
     same = pd.Series(np.nan, index=range(idx.size))
     scored = rel["reach"].notna().to_numpy() & real["true_reach"].notna().to_numpy()
     same[scored] = (dis.reach_ids(rel["reach"].to_numpy(dtype=object))[scored]
@@ -643,10 +622,10 @@ def canal_check(truth, points, first, cfg):
     return pd.DataFrame(rows, columns=columns)
 
 
-def destination_check(truth, first, points, cfg):
+def destination_check(truth, destination, calculated, points, cfg):
     """Where the wastewater goes, reported (UWWTD's water body type of the outfall outfall would choose, else of one
-    at the plant; its use on land) against modelled (the first river downhill: river, sea, inland_sink, unresolved):
-    plants per pair."""
+    at the plant; its use on land) against modelled (``destination``: the dilution outfall's, as the release's:
+    river, lake, sea, inland_sink, unresolved; ``calculated`` its path type): plants per pair."""
     from . import outfall
 
     ocfg = cfg["outfall"]
@@ -656,9 +635,9 @@ def destination_check(truth, first, points, cfg):
     if chosen.empty:
         return pd.DataFrame(columns=["reported", "modelled", "plants"])
     plants = points.index[chosen.index.to_numpy(int)]
-    rel = first.reindex(plants)
-    modelled = outfall.modelled_destination(rel["type"].astype(str), rel["check"].astype(str))
-    reported = outfall.destination_of(chosen["kind"], chosen[USE], dis.reach_ids(chosen["true_reach"]), modelled, ocfg)
+    modelled = destination.reindex(plants).to_numpy(object)
+    kind = calculated["type"].reindex(plants).astype(object).to_numpy()
+    reported = outfall.destination_of(chosen["kind"], chosen[USE], dis.reach_ids(chosen["true_reach"]), kind, ocfg)
     pairs = pd.DataFrame({"reported": reported, "modelled": modelled})
     return pairs.groupby(["reported", "modelled"]).size().rename("plants").reset_index()
 
@@ -755,8 +734,6 @@ def run(cfg, release_cfg):
     option3, option3_columns, lakes_line = dilution(subset, cfg)
     found.append(measure("dilution", option3, truth, table, cfg))
     people = pd.to_numeric(subset[dcfg["size_column"]], errors="coerce")
-    for name, cand in large_plants(subset, option3, people, radii, cfg).items():
-        found.append(measure(name, cand, truth, table, cfg))
     extra = pd.DataFrame([hw_line, lakes_line]).assign(too_far=0, plants_linked=0)
     sources = pd.concat([sources, extra], ignore_index=True)
     write_sources(sources, out)
@@ -767,12 +744,11 @@ def run(cfg, release_cfg):
         plants[name] = plants["plant"].map(option3_columns[column])
     from . import outfall
 
-    destination = pd.Series(outfall.modelled_destination(first["type"].astype(str), first["check"].astype(str)),
-                            index=first.index)  # fmt: skip
+    destination = pd.Series(outfall.dilution_destination(option3_columns["DIL_WATER"]), index=option3_columns.index)
     plants["modelled_destination"] = plants["plant"].map(destination)
     summary = summarize(plants, cfg)
-    canals = canal_check(truth, points, first, cfg)
-    destinations = destination_check(truth, first, points, cfg)
+    canals = canal_check(truth, points, option3, cfg)
+    destinations = destination_check(truth, destination, option3, points, cfg)
     with atomic_output(os.path.join(out, "plants.csv")) as tmp:
         plants.to_csv(tmp, index=False)
     with atomic_output(os.path.join(out, "summary.csv")) as tmp:

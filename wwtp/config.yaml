@@ -977,7 +977,10 @@ release_export:
     # (DIL_*), the modelled and the reported effluent, the canal flag (Eren, 3 Dec 2026, after Hanh Nguyen's
     # points). The river flow and dilution of WaterGAP 3 at 90 m (Q_*, UPA_KM2, DF_*) are out of the release (Eren,
     # 8 Dec 2026), and the dilution rule places its outfall with HydroRIVERS flows (discharge_dilution.flow_source).
-    'OUT_SOURCE', 'OUT_ID', 'OUT_LON', 'OUT_LAT', 'OUT_DIST_KM', 'OUT_N_REPORTED', 'DEST_CODE', 'DEST_SOURCE',
+    # OUT_*: the outfall, reported where a real one is linked, else calculated (the dilution outfall); OUT_FLAG says
+    # which, OUT_WKB its point (Eren, 9 Dec 2026)
+    'OUT_SOURCE', 'OUT_FLAG', 'OUT_ID', 'OUT_LON', 'OUT_LAT', 'OUT_WKB', 'OUT_DIST_KM', 'OUT_N_REPORTED', 'DEST_CODE',
+    'DEST_SOURCE',
     'DIL_CODE', 'DIL_WATER', 'DIL_HYRIV_ID', 'DIL_RIVER_DIS', 'DIL_LON', 'DIL_LAT', 'DIL_WKB', 'DIL_DIST_KM',
     'W_M3S', 'W_REPORTED_M3S', 'W_REPORTED_SRC', 'CANAL_FLAG', 'CANAL_TYPE', 'CANAL_M', 'CANAL_PLANT_M', 'epsg',
     'uwwState', 'repCode', 'aggCode', 'uwwCode', 'uwwName', 'uwwCapacity', 'uwwPrimaryTreatment',
@@ -1131,6 +1134,11 @@ discharge_dilution:
   flow_source: 'hydrorivers'
   # Lakes of HydroLAKES of at least this area are outfalls (downloaded by discharge_truth)
   min_lake_km2: 1
+  # Large plants (Eren, 9 Dec 2026): serving at least this many people (size_column), the largest river downstream
+  # within large_plant_km of the plant instead (validation of 8 Dec: 581 such plants with a real outfall on a reach,
+  # 51.6 % on it with the dilution rule, 61.1 % with 1 km; 2 km 47 %, 3 km 34 %, 5 km 22 %, 10 km 9 %)
+  large_plant_people: 100000
+  large_plant_km: 1
   # DIL_HYRIV_ID: the HydroRIVERS reach nearest to a river or lake outfall within this (as
   # discharge_validation's snap_m)
   reach_snap_m: 1000
@@ -1313,12 +1321,6 @@ discharge_validation:
   nearest_reach_max_m: 10000
   # Our method is tested at these larger-river radii (km; 0 = the first river; at most discharge.max_path_km)
   radii_km: [0, 1, 2, 5, 10, 20]
-  # Option 3 with an extra rule for large plants (Eren, 8 Dec 2026): plants serving at least large_plant_people
-  # (discharge_dilution's size_column) go to the largest river downstream within each of these radii (km; our
-  # method's larger river, from the first river downhill), the rest keep option 3's outfall: candidates
-  # dilution_large_<r>km; summary group "people served" (below / above large_plant_people)
-  large_plant_people: 100000
-  large_plant_radii_km: [1, 2, 3, 5, 7, 10]
   # flow_within_x<factor>: the candidate reach's mean discharge within this factor of the real one
   flow_factor: 2
   paths:
@@ -1353,8 +1355,9 @@ osm_canals:
 # The plant's outfall in the release (wwtp/data_merge/outfall.py; one-time stage outfall_release, and
 # release_export for every new release). Hanh Nguyen's points (3 Dec 2026; Eren: build them):
 # - reported outfalls first: the outfall a plant reports (discharge_validation's sources: UWWTD, US ICIS-NPDES,
-#   Canada WSER) where one is linked to it, else the first river downhill (discharge); HYRIV_ID / RIVER_DIS name
-#   the reach of that outfall;
+#   Canada WSER) where one is linked to it, else the calculated one, the dilution outfall (Eren, 9 Dec 2026; before:
+#   the first river downhill); OUT_FLAG reported / calculated, OUT_WKB its point; HYRIV_ID / RIVER_DIS name the reach
+#   of that outfall;
 # - the dilution outfall (section discharge_dilution) for every plant, its own columns DIL_* (Eren,
 #   8 Dec 2026; the river flow and dilution of WaterGAP 3 at 90 m are no longer in the release);
 # - where the wastewater goes (DEST_CODE): reported (UWWTD water body type, on land its use) or modelled; codes
