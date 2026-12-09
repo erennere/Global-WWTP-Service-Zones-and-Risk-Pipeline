@@ -849,11 +849,13 @@ create_voronoi:
       by_connection: {intercept: 1.077, slope: 0.212, spread_slope: 0.220, max_km: 8.0}
     # combined_25 with each country's own radius from JMP urban and a cut of the rural land (Eren, 9 Dec 2026;
     # wwtp.calibration.urban_rural, method country_trim, smod ranking; run of 9 Dec on the cluster's histograms,
-    # ur_country_radius.yaml):
+    # ur_country_radius.yaml). Second round (Eren, 9 Dec): aimed at JMP / urban_rural.pipeline_ratio, so that the
+    # pipeline's own layer (basins, split between neighbouring plants) serves JMP's shares; first round: the
+    # world served share 37.4 % against JMP 39.9 %, Eurostat and OECD bias -9.0 / -11.5 pp.
     #   by_country: r10k (km) at which the country's urban people are served as JMP's urban share
     #     (san_sew_sm_u; without JMP's urban and rural values its total share), at most 8 km (the cap of the
-    #     rules); countries not listed (no JMP value, or the needed r10k outside 0.01-200 km) take by_connection,
-    #     the rule of combined_25_spread
+    #     rules; also where no radius serves that much); countries not listed (no JMP value, or the smallest
+    #     radius already serving more) take by_connection, the rule of combined_25_spread
     #   rural_fringe_km: where that radius serves more of the country's rural people than JMP's rural share
     #     (san_sew_sm_r), a service area keeps only the urban 1 km cells, the cells within this many km of
     #     them (paths.rural_keep: python -m wwtp.calibration.urban_rural masks) and the plant's own disc of the
@@ -866,30 +868,32 @@ create_voronoi:
       radius_at_10k_people_km: 3.75
       by_connection: {intercept: 1.077, slope: 0.212, spread_slope: 0.220, max_km: 8.0}
       by_country: {
-        'AF': 1.807, 'AL': 2.925, 'AT': 8.000, 'AU': 8.000, 'AZ': 8.000, 'BA': 4.607, 'BD': 0.177, 'BE': 4.009,
-        'BF': 1.158, 'BG': 4.515, 'BH': 3.743, 'BR': 2.831, 'BT': 1.151, 'BW': 2.581, 'BY': 6.617, 'BZ': 7.433,
-        'CA': 8.000, 'CD': 0.810, 'CH': 8.000, 'CI': 1.093, 'CN': 3.516, 'CO': 1.009, 'CR': 1.561, 'CU': 2.414,
-        'CV': 1.225, 'CY': 7.726, 'CZ': 5.731, 'DE': 7.724, 'DK': 7.234, 'DO': 1.737, 'DZ': 5.635, 'EC': 2.980,
-        'EE': 8.000, 'EG': 1.556, 'ES': 4.529, 'ET': 0.882, 'FI': 8.000, 'FJ': 2.350, 'FR': 4.609, 'GB': 6.993,
-        'GH': 0.955, 'GM': 0.965, 'GR': 8.000, 'HR': 3.978, 'HU': 4.578, 'IE': 3.409, 'IL': 6.479, 'IN': 1.605,
-        'IQ': 2.215, 'IR': 2.890, 'IT': 3.307, 'JM': 1.645, 'JO': 6.801, 'JP': 3.390, 'KE': 1.614, 'KG': 6.439,
-        'KH': 3.836, 'KN': 1.906, 'KZ': 4.457, 'LA': 2.481, 'LB': 3.228, 'LS': 0.713, 'LT': 8.000, 'LU': 7.337,
-        'LV': 8.000, 'LY': 3.048, 'MA': 5.321, 'MC': 2.046, 'MD': 4.195, 'ME': 5.161, 'MG': 2.845, 'MK': 3.956,
-        'ML': 0.915, 'MM': 2.854, 'MN': 3.528, 'MT': 6.257, 'MU': 2.464, 'MX': 4.323, 'MY': 8.000, 'MZ': 3.075,
-        'NE': 1.568, 'NG': 8.000, 'NL': 5.746, 'NO': 5.006, 'NP': 0.286, 'NZ': 8.000, 'OM': 4.094, 'PA': 2.853,
-        'PE': 3.700, 'PG': 8.000, 'PH': 0.794, 'PL': 5.227, 'PT': 4.636, 'PY': 4.513, 'RO': 5.970, 'RS': 3.089,
-        'RU': 4.085, 'SA': 7.681, 'SE': 6.586, 'SG': 5.107, 'SK': 3.981, 'SL': 0.768, 'SN': 1.478, 'SV': 2.945,
-        'SZ': 3.369, 'TD': 8.000, 'TG': 0.678, 'TH': 2.589, 'TN': 8.000, 'TO': 7.756, 'TR': 4.497, 'TT': 3.250,
-        'TZ': 1.011, 'UA': 6.806, 'UG': 0.754, 'US': 7.523, 'UZ': 3.078, 'VE': 5.044, 'VN': 1.711, 'ZA': 4.818,
-        'ZW': 1.465
+        'AE': 8.000, 'AF': 1.875, 'AL': 2.916, 'AT': 8.000, 'AU': 8.000, 'AZ': 8.000, 'BA': 4.620, 'BD': 0.177,
+        'BE': 4.169, 'BF': 1.158, 'BG': 5.159, 'BH': 3.743, 'BR': 2.895, 'BT': 1.151, 'BW': 2.570, 'BY': 6.984,
+        'BZ': 7.433, 'CA': 8.000, 'CD': 0.810, 'CH': 8.000, 'CI': 1.106, 'CL': 8.000, 'CN': 4.216, 'CO': 1.000,
+        'CR': 1.596, 'CU': 2.396, 'CV': 1.225, 'CY': 7.812, 'CZ': 5.633, 'DE': 8.000, 'DK': 7.941, 'DO': 1.746,
+        'DZ': 6.769, 'EC': 3.534, 'EE': 8.000, 'EG': 1.603, 'ES': 5.081, 'ET': 0.882, 'FI': 8.000, 'FJ': 2.350,
+        'FR': 5.087, 'GB': 8.000, 'GE': 8.000, 'GH': 0.974, 'GM': 0.965, 'GR': 8.000, 'HR': 4.448, 'HU': 5.313,
+        'IE': 3.435, 'IL': 7.850, 'IN': 1.649, 'IQ': 2.348, 'IR': 2.948, 'IT': 3.563, 'JM': 1.611, 'JO': 7.294,
+        'JP': 3.462, 'KE': 1.662, 'KG': 6.392, 'KH': 5.227, 'KN': 1.906, 'KR': 8.000, 'KW': 8.000, 'KZ': 4.858,
+        'LA': 2.471, 'LB': 3.231, 'LS': 0.732, 'LT': 8.000, 'LU': 7.935, 'LV': 8.000, 'LY': 3.083, 'MA': 5.518,
+        'MC': 2.039, 'MD': 4.151, 'ME': 5.157, 'MG': 2.845, 'MK': 3.996, 'ML': 0.915, 'MM': 2.203, 'MN': 3.528,
+        'MT': 6.257, 'MU': 2.464, 'MX': 4.758, 'MY': 8.000, 'MZ': 3.075, 'NE': 1.568, 'NG': 8.000, 'NL': 7.014,
+        'NO': 6.395, 'NP': 0.284, 'NZ': 8.000, 'OM': 4.178, 'PA': 3.056, 'PE': 3.683, 'PG': 8.000, 'PH': 0.803,
+        'PL': 6.327, 'PT': 5.383, 'PY': 4.562, 'QA': 8.000, 'RO': 6.417, 'RS': 3.099, 'RU': 4.516, 'SA': 8.000,
+        'SE': 8.000, 'SG': 4.461, 'SI': 8.000, 'SK': 4.099, 'SL': 0.768, 'SN': 1.542, 'SV': 3.015, 'SZ': 3.369,
+        'TD': 8.000, 'TG': 0.678, 'TH': 2.627, 'TN': 8.000, 'TO': 7.756, 'TR': 4.773, 'TT': 3.260, 'TZ': 0.959,
+        'UA': 7.650, 'UG': 0.784, 'US': 8.000, 'UZ': 3.365, 'VE': 5.817, 'VN': 1.705, 'YE': 8.000, 'ZA': 5.198,
+        'ZW': 1.452
       }
       rural_fringe_km: {
-        'AM': 0.10, 'AZ': 1.83, 'BF': 0.52, 'BR': 1.48, 'BW': 0.65, 'BY': 2.14, 'BZ': 0.66, 'CL': 1.54,
-        'CV': 0.10, 'CY': 0.91, 'DE': 4.02, 'GB': 7.87, 'GR': 2.77, 'IN': 0.95, 'IQ': 1.79, 'IR': 0.50,
-        'JO': 0.74, 'KE': 0.60, 'KG': 0.75, 'KH': 5.30, 'KZ': 0.55, 'LU': 1.33, 'MA': 0.50, 'MD': 0.73,
-        'MK': 1.51, 'ML': 0.10, 'MN': 0.88, 'MU': 1.22, 'MZ': 0.56, 'OM': 0.80, 'PG': 2.34, 'PY': 0.10,
-        'RS': 2.77, 'RU': 7.07, 'SN': 0.86, 'SV': 0.56, 'SZ': 3.25, 'TD': 6.73, 'TH': 1.38, 'TN': 1.35,
-        'TO': 0.53, 'UA': 0.57, 'US': 2.49, 'UZ': 0.61, 'YE': 1.81, 'ZA': 0.62, 'ZW': 0.55
+        'AM': 0.10, 'AZ': 6.38, 'BF': 0.52, 'BR': 1.43, 'BW': 0.65, 'BY': 2.10, 'BZ': 0.66, 'CL': 1.38,
+        'CN': 3.82, 'CV': 0.10, 'CY': 0.91, 'DE': 4.14, 'GB': 6.90, 'GE': 6.96, 'GR': 3.39, 'HR': 4.00,
+        'IN': 0.95, 'IQ': 1.80, 'IR': 0.50, 'JO': 0.76, 'KE': 0.59, 'KG': 0.75, 'KH': 3.16, 'KZ': 0.55,
+        'LU': 1.25, 'MA': 0.50, 'MD': 0.73, 'MK': 1.52, 'ML': 0.10, 'MN': 0.88, 'MU': 1.22, 'MZ': 0.56,
+        'OM': 0.80, 'PG': 2.34, 'PY': 0.10, 'RS': 2.75, 'RU': 5.15, 'SN': 0.83, 'SV': 0.56, 'SZ': 3.25,
+        'TD': 6.73, 'TH': 1.41, 'TN': 1.36, 'TO': 0.53, 'UA': 0.57, 'US': 2.61, 'UZ': 0.61, 'YE': 0.60,
+        'ZA': 0.62, 'ZW': 0.55
       }
   # The radius at 10,000 people by country (by_connection; without it radius_at_10k_people_km everywhere):
   #   r10k_km = min(max_km, exp(intercept + slope * logit(C) + spread_slope * log(S))), C = connected_share
@@ -2450,8 +2454,30 @@ urban_rural:
   # the per-country r10k and fringe widths fit writes (ur_country_radius.csv / .yaml): this method, ranking
   country_method: 'country_trim'
   country_ranking: 'smod'
+  # the pipeline ratio by country: the share served by the combined_25_ur layer of 9 Dec (level 6, approach 1;
+  # sweep_validation size_measures, national_countries.csv) over the stand-in's served share at the same radii
+  # (ur_country_radius.csv of that run), clipped to 0.67-1.5 (python -m wwtp.calibration.urban_rural ratio).
+  # Basin boundaries and the split between neighbouring plants make the pipeline serve fewer people than the
+  # stand-in (median 0.97); the country methods aim at JMP / ratio, so that the pipeline serves JMP's shares.
+  # Countries without a ratio (not in that validation: fewer plants or no JMP year) keep JMP's own targets.
+  pipeline_ratio: {
+    'AF': 0.955, 'AL': 1.004, 'AT': 0.991, 'AU': 0.953, 'AZ': 0.670, 'BA': 0.998, 'BE': 0.984, 'BG': 0.958,
+    'BR': 0.982, 'BW': 1.018, 'BY': 0.953, 'CA': 0.928, 'CH': 0.996, 'CI': 0.964, 'CN': 0.949, 'CO': 1.011,
+    'CR': 0.956, 'CU': 1.009, 'CY': 0.985, 'CZ': 1.004, 'DE': 0.985, 'DK': 0.982, 'DO': 0.990, 'DZ': 0.938,
+    'EC': 0.829, 'EE': 0.915, 'EG': 0.970, 'ES': 0.974, 'FI': 0.894, 'FR': 0.968, 'GB': 0.993, 'GH': 0.977,
+    'GR': 0.938, 'HR': 0.941, 'HU': 0.961, 'IE': 0.999, 'IL': 0.970, 'IN': 0.962, 'IQ': 0.919, 'IR': 0.972,
+    'IT': 0.959, 'JM': 1.032, 'JO': 0.911, 'JP': 0.990, 'KE': 0.965, 'KG': 1.011, 'KH': 0.779, 'KZ': 0.909,
+    'LA': 1.010, 'LB': 0.999, 'LS': 0.913, 'LT': 0.812, 'LU': 0.992, 'LV': 0.793, 'LY': 0.983, 'MA': 0.966,
+    'MD': 1.012, 'ME': 1.001, 'MK': 0.988, 'MM': 1.167, 'MX': 0.956, 'MY': 0.982, 'NL': 0.984, 'NO': 0.908,
+    'NP': 1.500, 'NZ': 0.960, 'OM': 0.978, 'PA': 0.913, 'PE': 1.002, 'PH': 0.979, 'PL': 0.931, 'PT': 0.970,
+    'PY': 0.985, 'RO': 0.969, 'RS': 0.997, 'RU': 0.935, 'SA': 0.864, 'SE': 0.903, 'SK': 0.980, 'SN': 0.950,
+    'SV': 0.969, 'TH': 0.976, 'TN': 0.991, 'TR': 0.973, 'TT': 0.997, 'TZ': 1.039, 'UA': 0.939, 'UG': 0.890,
+    'US': 0.947, 'UZ': 0.883, 'VE': 0.844, 'VN': 1.007, 'ZA': 0.961, 'ZW': 1.012
+  }
   # masks: the near-town land of the countries of create_voronoi.radius_calibration[mask_size_measure].rural_fringe_km
   mask_size_measure: 'combined_25_ur'
+  # layer_shares (target urban_rural_layer_shares): the served urban / rural shares of these size-measure layers
+  layer_share_measures: ['combined_25_spread', 'combined_25_ur']
   fit_grid_km: {start: 0.01, stop: 200.0, count: 500}   # threshold radii searched for the needed r10k
   fringe_grid_km: {start: 0.1, stop: 50.0, count: 300}  # fringe widths searched (up to the last fringe edge)
   fringe_cap_km: 50.0         # largest predicted fringe width

@@ -14,6 +14,8 @@ from wwtp import service_areas as sa
 from wwtp.calibration import urban_rural as ur
 from wwtp.service_areas import rural
 from wwtp.tests.unit.test_regressions import RADIUS_KW, _plants
+from wwtp.tests.unit.test_urban_rural import FRINGE_GRID, GRID, LIMITS
+from wwtp.tests.unit.test_urban_rural import _synthetic_world as _synthetic_world_ur
 
 
 # --------------------------------------------------------------------------- #
@@ -184,3 +186,74 @@ def test_masks_write_the_land_create_voronoi_reads(tmp_path, monkeypatch):
     assert len(keep["AL"]) >= 1
     with pytest.raises(ValueError, match="AD: no near-town land"):
         rural.load_rural_keep(cfg["paths"]["near_town"], widths)
+
+
+# --------------------------------------------------------------------------- #
+# The correction round: the pipeline ratio                                    #
+# --------------------------------------------------------------------------- #
+def test_the_pipeline_ratio_is_the_layer_s_share_over_the_stand_in_s():
+    national = pd.DataFrame({
+        "candidate": ["new", "new", "new", "old", "new"],
+        "reference": ["jmp", "jmp", "jmp", "jmp", "oecd"],
+        "iso2": ["AA", "BB", "CC", "AA", "AA"],
+        "served_share": [0.45, 0.02, 0.30, 0.9, 0.45],
+    })  # fmt: skip
+    radius = pd.DataFrame({
+        "iso2": ["AA", "BB", "CC", "DD"], "r10k_source": ["jmp_urban", "jmp_total", "rule", "jmp_urban"],
+        "served_total": [0.50, 0.001, 0.4, 0.3],
+    })  # fmt: skip
+    ratio = ur.pipeline_ratio(national, "new", radius)
+    assert ratio == {"AA": 0.9, "BB": 1.5}  # CC takes the rule, DD has no layer share; BB clipped
+
+
+def test_scaled_targets_keep_the_national_scale_and_aim_higher_where_the_pipeline_loses_people():
+    jmp = pd.DataFrame({
+        "iso3": ["ALB", "AND"], "total": [0.5, 0.0], "urban": [0.8, np.nan], "rural": [0.2, np.nan],
+        "urban_share": [0.6, np.nan], "has_split": [True, False],
+    })  # fmt: skip
+    scaled = ur.scale_targets(jmp, {"AL": "ALB", "AD": "AND"}, {"AL": 0.5, "AD": 0.8})
+    assert scaled.loc[0, ["total", "urban", "rural"]].tolist() == pytest.approx([0.999, 0.999, 0.4])
+    assert scaled.loc[0, "k_total"] == 0.5 and scaled.loc[1, "total"] == 0.0  # 0 stays 0
+    assert np.isnan(scaled.loc[1, "urban"])
+    assert ur.scale_targets(jmp, {"AL": "ALB"}, {}).loc[0, "total"] == 0.5
+
+
+def test_the_country_method_aims_at_the_scaled_targets_with_jmp_s_own_scale():
+    hists, meta, countries, jmp = _synthetic_world_ur()
+    t = ur.country_table(hists, meta, "density", countries, jmp, "combined_25", LIMITS, GRID, FRINGE_GRID)
+    iso2_to_3 = dict(zip(t["iso2"], t["iso3"]))
+    ratio = {iso2: 0.8 for iso2 in t["iso2"]}
+    scaled = ur.scale_targets(jmp, iso2_to_3, ratio)
+    reach = ur.country_table(hists, meta, "density", countries, scaled, "combined_25", LIMITS, GRID, FRINGE_GRID)
+    assert reach["k"].to_numpy() == pytest.approx(t["k"].to_numpy())  # the size scale stays JMP's own
+    fallback = np.full(len(t), 3.0)
+    fits = ur.fit_methods(
+        t, meta, ["country"], cap=40.0, fringe_cap=50.0, fringe_grid=FRINGE_GRID, fallback=fallback, reach_table=reach
+    )
+    own = ur.country_reach(t, fallback, 40.0)[0]
+    assert np.all(fits["country"]["r10k_urban"] >= own - 1e-9) and np.any(fits["country"]["r10k_urban"] > own)
+    with pytest.raises(ValueError, match="rows"):
+        ur.fit_methods(t, meta, ["country"], 40.0, 50.0, FRINGE_GRID, fallback, reach.iloc[::-1])
+
+
+# --------------------------------------------------------------------------- #
+# Urban and rural served shares of a real layer                               #
+# --------------------------------------------------------------------------- #
+def test_a_layer_s_urban_and_rural_served_shares_are_counted_on_the_raster(tmp_path):
+    raster = str(tmp_path / "pop.tif")
+    people = _town_raster(raster)
+    urban_share = people[130:160, 130:160].sum() / people.sum() + 1e-6
+    settings = {"aggregate_cells": 10, "ranking": "density", "smod_classes": [30], "smod_strip_rows": 64}
+    # the town (lon 9.13-9.16, lat 0.02-(-0.01)) and a strip of rural land west of it
+    town = box(9.13, -0.01, 9.16, 0.02)
+    strip = box(9.10, -0.01, 9.13, 0.02)
+    wkb = gpd.GeoSeries([town, strip], crs=4326).to_wkb().to_numpy()
+    row = ur.layer_country_shares("AA", raster, settings, urban_share, wkb)
+    assert row["status"] == "ok"
+    assert row["served_urban_share"] == pytest.approx(1.0)
+    assert row["served_rural_share"] == pytest.approx(people[130:160, 100:130].sum() / (people.sum() - people[130:160, 130:160].sum()))
+    assert row["served_total_share"] == pytest.approx((people[130:160, 100:160].sum()) / people.sum())
+    none = ur.layer_country_shares("AA", raster, settings, urban_share, np.array([], dtype=object))
+    assert none["served_total_share"] == 0.0
+    no_split = ur.layer_country_shares("AA", raster, settings, np.nan, wkb)
+    assert np.isnan(no_split["served_rural_share"]) and no_split["served_total_share"] == pytest.approx(row["served_total_share"])

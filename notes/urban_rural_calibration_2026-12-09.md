@@ -201,6 +201,26 @@ neighbouring plants, so the pipeline serves fewer people than the stand-in in mo
 over-served countries hid this in the world total. Not released; next step proposed: tune each
 country's radius against the pipeline's own served share (one correction round + check).
 
+## Correction round (Eren, 9 Dec: "ok do it")
+The radii of round 1 were tuned on the stand-in, which has no basin boundaries and no split between
+neighbouring plants; the pipeline layer served fewer people (median 3 % fewer; AZ 33 %, LV 21 %, LT 19 %).
+- Pipeline ratio per country = the round-1 layer's served share (size-measure validation,
+  national_countries.csv) / the stand-in's served share at the same radii (ur_country_radius.csv of round
+  1), clipped to 0.67-1.5: `urban_rural.pipeline_ratio` (94 countries; `python -m
+  wwtp.calibration.urban_rural ratio --national ... --candidate v3_lvl6_bfcb25ur_sz_mult__a1
+  --country-radius ...`). Countries not in that validation (fewer plants or no JMP year) keep ratio 1.
+- The country methods aim at JMP / ratio (total, urban and rural alike; at most 0.999), with the national
+  scale k still from JMP's own total (`scale_targets`, `k_total`). Where no radius of the grid serves the
+  target, the cap (8 km) instead of the rule (round 1 fell back to the rule there; AE, CL, GE, KR, KW, QA,
+  SI, YE now take the cap); only AM (the smallest radius already serves more than JMP) keeps the rule.
+- New values in `radius_calibration.combined_25_ur`: 129 countries with their own r10k, 50 with a rural
+  cut (CN now cut, 3.82 km). Stand-in check unchanged: plant error x1.332 (US x1.490, IE x1.209), SDG 6.3.1
+  9.33 pp.
+- Measured on the real layers too (`urban_rural layer_shares`, target `urban_rural_layer_shares`): per
+  country the served share of urban and rural people of the released and the combined_25_ur layer, on the
+  100 m raster with the 1 km urban blocks of the stand-in (layer_shares/*.csv).
+- Round-1 validation results kept in Claude's container (the cluster run overwrites size_measures/).
+
 ## Found on the way
 
 - Since 1 Dec (3077e68, discharge validation) `connection_radius.paths.validation_dir` resolved to

@@ -339,6 +339,12 @@ def test_each_country_takes_its_own_radius_from_jmp_urban_and_the_rule_outside_t
     assert r10k[1:] == pytest.approx(np.minimum(own[1:], 40.0))
     assert set(source[1:][split[1:]]) == {"jmp_urban"} and set(source[1:][~split[1:]]) == {"jmp_total"}
     assert ur.country_reach(t, fallback, cap=1.0)[0][1:].max() <= 1.0
+    # above the grid (needed beyond any radius of the grid): the cap, not the rule
+    above = t.copy()
+    col = "needed_urban" if split[0] else "needed_total"
+    above.loc[above.index[0], col] = 200.0
+    r_above, s_above = ur.country_reach(above, fallback, cap=40.0)
+    assert r_above[0] == 40.0 and s_above[0] != "rule"
     fits = ur.fit_methods(
         t, meta, ["country", "country_trim"], cap=40.0, fringe_cap=50.0, fringe_grid=FRINGE_GRID, fallback=fallback
     )
@@ -600,7 +606,7 @@ def test_histograms_command_writes_what_fit_reads(tmp_path, monkeypatch):
         "plant_bootstrap_samples": 5, "plant_bootstrap_seed": 0, "paths": {"jmp": "-", "output_dir": str(tmp_path / "fit")},
     }  # fmt: skip
     results = ur.unpack(str(out / "urban_rural_results.zip"), str(tmp_path / "unpacked"))
-    monkeypatch.setattr(ur, "fit_methods", lambda t, meta, methods, cap, fringe_cap, fringe_grid=None, fallback=None: _fits_in_sample(t, meta, methods))
+    monkeypatch.setattr(ur, "fit_methods", lambda t, meta, methods, cap, fringe_cap, fringe_grid=None, fallback=None, reach_table=None: _fits_in_sample(t, meta, methods))
     tables = ur.run_fit(fit_cfg, results)
     assert {"ur_fit_plants.csv", "ur_fit_districts.csv", "ur_released.csv"} <= set(tables)
     assert set(tables["ur_fit_districts.csv"]["localities"]) == {"urban localities", "rural localities", "all"}

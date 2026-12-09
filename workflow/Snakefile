@@ -150,6 +150,7 @@ TARGETS = {
     "sweep_layers": "only the service areas + population of the sweep grid",
     "size_measure_layers": "the configured variant's population layers with the size measures of workflow.size_measure_layers",
     "size_measure_validation": "the size-measure layers against the released one (GB, NL, US catchments; JMP, Eurostat, OECD)",
+    "urban_rural_layer_shares": "urban, rural and total served shares of the real layers against JMP",
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
@@ -1027,7 +1028,7 @@ UR_HISTOGRAM_SETTINGS = ("year", "aggregate_cells", "candidate_plants", "size_me
 UR_FIT_SETTINGS = ("fit_size_measure", "released_size_measure", "fit_rankings", "fit_methods", "fit_grid_km",
                    "fringe_grid_km", "fringe_cap_km", "size_scale_limits", "cap_km", "jmp_series", "reference_max_year_gap", "check_references",
                    "urban_locality_min_people", "plant_bootstrap_samples", "plant_bootstrap_seed", "country_method",
-                   "country_ranking")
+                   "country_ranking", "pipeline_ratio")
 UR_MASK_SETTINGS = ("year", "aggregate_cells", "smod_classes", "jmp_series", "reference_max_year_gap", "country_ranking",
                     "mask_size_measure")
 UR_MASK_WIDTHS = json.dumps(wf.config("create_voronoi")["radius_calibration"][wf.config("urban_rural")["mask_size_measure"]].get("rural_fringe_km") or {}, sort_keys=True)
@@ -1074,6 +1075,31 @@ rule urban_rural_masks:
     threads: threads("urban_rural_masks")
     resources: **res("urban_rural_masks")
     shell: STAGE
+
+
+UR_LAYER_SHARES = {}  # urban, rural and total served shares of the real layers of urban_rural.layer_share_measures
+for v in SIZE_LAYERS:
+    if v.size_measure not in wf.config("urban_rural")["layer_share_measures"]:
+        continue
+    for a in wf.config("workflow")["size_measure_layers"]["approaches"]:
+        UR_LAYER_SHARES[f"{v.tag}__a{a}"] = f"{UR['output_dir']}/layer_shares/{v.tag}__a{a}.csv"
+        rule:
+            name: f"urban_rural_layer_shares__{v.tag}__a{a}"
+            input: wf.service_areas(v, str(a)), wf.stamp("download_pop"), rules.urban_rural_fetch.output, rules.connection_radius_references.output
+            output: UR_LAYER_SHARES[f"{v.tag}__a{a}"]
+            params: module="calibration.urban_rural",
+                    cli=["layer_shares", "--layer", wf.service_areas(v, str(a)), "--out", UR_LAYER_SHARES[f"{v.tag}__a{a}"]],
+                    **wf.settings_params("urban_rural", "year", "aggregate_cells", "smod_classes", "jmp_series", "reference_max_year_gap", "country_ranking")
+            log: wf.log(f"urban_rural_layer_shares__{v.tag}__a{a}")
+            threads: threads("urban_rural_masks")
+            resources: **res("urban_rural_masks")
+            shell: STAGE
+
+
+rule urban_rural_layer_shares:
+    """Urban, rural and total served shares of the real service-area layers (urban_rural.layer_share_measures)
+    against JMP: data/calibration/urban_rural/layer_shares/."""
+    input: list(UR_LAYER_SHARES.values())
 
 
 rule urban_rural:

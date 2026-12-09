@@ -1294,7 +1294,9 @@ class UrbanRural(Section):
     fit_methods: list[UrbanRuralMethod] = Field(min_length=1)
     country_method: UrbanRuralMethod
     country_ranking: Literal["density", "smod"]
+    pipeline_ratio: dict[str, PositiveFloat] = Field(default_factory=dict)  # by iso2; empty: JMP's own targets
     mask_size_measure: SizeMeasure
+    layer_share_measures: list[SizeMeasure] = Field(default_factory=list)
     fit_grid_km: RadiusGrid
     fringe_grid_km: RadiusGrid
     fringe_cap_km: PositiveFloat

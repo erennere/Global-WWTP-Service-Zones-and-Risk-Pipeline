@@ -386,3 +386,12 @@ def test_the_layer_with_the_rural_cut_waits_for_its_near_town_land(work):
     masks = {k for k, v in labels.items() if v == "urban_rural_masks"}
     cut = {k for k, v in labels.items() if v.startswith("create_voronoi__") and "cb25ur" in v}
     assert masks and cut and any(line.split("->")[0].strip() in masks and line.split("->")[1].strip().rstrip(";") in cut for line in edges)
+
+
+def test_the_urban_and_rural_shares_of_the_real_layers_are_measured_after_their_service_areas(work):
+    result, jobs = _plan(work, "urban_rural_layer_shares")
+    assert result.returncode == 0, result.stderr[-2000:]
+    shares = sorted(job for job in jobs if job.startswith("urban_rural_layer_shares__"))
+    assert len(shares) == 2 and any("cb25ur" in job for job in shares) and any("cb25s_" in job for job in shares)
+    assert any(job.startswith("create_voronoi__") and "cb25ur" in job for job in jobs)
+    assert not any(job.startswith("add_pop__") for job in jobs)  # the service areas are enough

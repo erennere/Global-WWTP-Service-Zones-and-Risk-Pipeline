@@ -640,7 +640,9 @@ def country_table(hists, meta, ranking, countries, jmp, measure, limits, grid, f
         h_r = h_fringe.sum(axis=0)
         h_u = h_total - h_r
         people = float(h_total.sum())
-        k = float(np.clip(r["total"] * people / info.loc[iso2, f"sum_size_{measure}"], limits["min"], limits["max"]))
+        # k from JMP's own total also where the targets are scaled (scale_targets keeps it as k_total)
+        k_total = r["k_total"] if "k_total" in r.index and pd.notna(r["k_total"]) else r["total"]
+        k = float(np.clip(k_total * people / info.loc[iso2, f"sum_size_{measure}"], limits["min"], limits["max"]))
         factor = k**e
         row = {
             "iso2": iso2,
@@ -705,15 +707,49 @@ METHOD_PARTS.update({name: METHOD_PARTS[base] for name, base in TRIM_METHODS.ite
 COUNTRY_METHODS = {"country": False, "country_trim": True}
 
 
+def scale_targets(jmp, alpha_3_by_2, ratio, limit=0.999):
+    """JMP's total, urban and rural shares divided by each country's pipeline ratio (``ratio``, by iso2).
+
+    The ratio is the share the pipeline's service areas serve over the share the stand-in serves with the
+    same radii (``pipeline_ratio``): basin boundaries and the split between neighbouring plants make the
+    pipeline serve fewer people. Dividing the targets by it asks the stand-in for the radii at which the
+    pipeline serves JMP's shares. Shares are kept at most ``limit``; countries without a ratio unchanged.
+    """
+    out = jmp.copy()
+    out["k_total"] = jmp["total"]  # the national scale k stays JMP's own (country_table)
+    by_iso3 = {alpha_3_by_2.get(iso2): float(r) for iso2, r in (ratio or {}).items() if alpha_3_by_2.get(iso2)}
+    rho = out["iso3"].map(by_iso3).fillna(1.0).to_numpy(dtype=float)
+    for col in ("total", "urban", "rural"):
+        values = out[col].to_numpy(dtype=float)
+        scaled = np.where(values > 0, np.minimum(values / rho, limit), values)
+        out[col] = np.where(np.isfinite(values), scaled, values)
+    return out
+
+
+def pipeline_ratio(national, candidate, country_radius, clip=(0.67, 1.5)):
+    """Per country the pipeline ratio: the share served by ``candidate``'s layer (national_countries.csv of
+    the size-measure validation) over the stand-in's served share at the same radii (``served_total`` of
+    ur_country_radius.csv), clipped; only countries with their own radius and both shares above 0."""
+    layer = national[national["candidate"] == candidate].groupby("iso2")["served_share"].first()
+    stand = country_radius.set_index("iso2")
+    stand = stand[stand["r10k_source"] != "rule"]
+    joined = stand.join(layer.rename("layer_share"), how="inner")
+    joined = joined[(joined["served_total"] > 0) & (joined["layer_share"] > 0)]
+    ratio = np.clip(joined["layer_share"] / joined["served_total"], *clip)
+    return {iso2: round(float(r), 3) for iso2, r in ratio.sort_index().items()}
+
+
 def country_reach(t, fallback, cap):
     """Each country's own r10k (urban served share = JMP urban; JMP total without the split), at most ``cap``.
 
-    ``fallback`` (one value per row) where the needed r10k lies outside the grid. Also returns where each
-    value comes from: ``jmp_urban``, ``jmp_total`` or ``rule``.
+    Above the grid (no radius serves that much) the cap; ``fallback`` (one value per row) below the grid
+    (the smallest radius already serves more). Also returns where each value comes from: ``jmp_urban``,
+    ``jmp_total`` or ``rule``.
     """
     split = t["has_split"].to_numpy(dtype=bool)
     own = np.where(split, t["needed_urban"].to_numpy(dtype=float), t["needed_total"].to_numpy(dtype=float))
     inside = np.where(split, t["inside_urban"].to_numpy(dtype=bool), t["inside_total"].to_numpy(dtype=bool))
+    inside = inside | (own >= cap)  # above the grid: needed_value gives the grid's end, beyond any cap
     r10k = np.where(inside, np.minimum(own, cap), np.asarray(fallback, dtype=float))
     source = np.where(inside, np.where(split, "jmp_urban", "jmp_total"), "rule")
     return r10k, source
@@ -768,13 +804,15 @@ def served_shares(t, meta, r_urban, r_rural, fringe_km):
         return su / pu, np.where(pr > 0, sr / pr, np.nan), (su + sr) / (pu + pr)
 
 
-def fit_methods(t, meta, methods, cap, fringe_cap, fringe_grid=None, fallback=None):
+def fit_methods(t, meta, methods, cap, fringe_cap, fringe_grid=None, fallback=None, reach_table=None):
     """Per method: coefficients on all countries and the served shares with each SDG region left out.
 
     Trim methods (``TRIM_METHODS``, ``country_trim``) need ``fringe_grid``: their widths are solved per
     country, with the left-out reach for the left-out shares and with the reach fitted on all countries for
     ``fringe_km``. ``COUNTRY_METHODS`` need ``fallback``, the r10k of each row where its own one is outside
-    the grid; their values are each country's own, so the left-out values are the same.
+    the grid; their values are each country's own, so the left-out values are the same. Their radii and
+    widths come from ``reach_table`` (``country_table`` with the targets of ``scale_targets``) where given;
+    the served shares are always those of ``t`` (JMP's own targets).
     """
     if any(m in TRIM_METHODS or COUNTRY_METHODS.get(m) for m in methods) and fringe_grid is None:
         raise ValueError("trim methods need the fringe grid")
@@ -785,8 +823,11 @@ def fit_methods(t, meta, methods, cap, fringe_cap, fringe_grid=None, fallback=No
     split = t["has_split"].to_numpy()
     for method in methods:
         if method in COUNTRY_METHODS:
-            r10k, _ = country_reach(t, fallback, cap)
-            g = trim_width(t, meta, r10k, fringe_grid) if COUNTRY_METHODS[method] else np.full(len(t), np.inf)
+            reach = t if reach_table is None else reach_table
+            if not np.array_equal(reach["iso2"].to_numpy(), t["iso2"].to_numpy()):
+                raise ValueError("reach_table must have the rows of t")
+            r10k, _ = country_reach(reach, fallback, cap)
+            g = trim_width(reach, meta, r10k, fringe_grid) if COUNTRY_METHODS[method] else np.full(len(t), np.inf)
             su, sr, st = served_shares(t, meta, r10k, r10k, g)
             none = (np.nan,) * 3
             out[method] = {
@@ -1052,11 +1093,21 @@ def run_fit(cfg, results_dir):
         rel = predict_reach(
             t, (released["intercept"], released["slope"], released["spread_slope"]), "C_total", released["max_km"]
         )
+        # the country methods aim at JMP divided by the pipeline ratio (pipeline_ratio; empty: JMP itself)
+        reach_table = None
+        if cfg.get("pipeline_ratio"):
+            scaled = scale_targets(jmp, get_iso_codes()[1], cfg["pipeline_ratio"])
+            reach_table = country_table(
+                hists, meta, ranking, countries, scaled, measure, limits, grid, fringe_grid
+            )
         fits = fit_methods(
-            t, meta, cfg["fit_methods"], float(cfg["cap_km"]), float(cfg["fringe_cap_km"]), fringe_grid, rel
+            t, meta, cfg["fit_methods"], float(cfg["cap_km"]), float(cfg["fringe_cap_km"]), fringe_grid, rel,
+            reach_table,
         )
         if ranking == cfg["country_ranking"]:
-            country_out = country_table_out(t, fits[cfg["country_method"]], rel, float(cfg["cap_km"]))
+            country_out = country_table_out(
+                t, fits[cfg["country_method"]], rel, float(cfg["cap_km"]), reach_table, cfg.get("pipeline_ratio")
+            )
         su, sr, st = served_shares(t, meta, rel, rel, np.full(len(t), np.inf))
         released_rows.append(
             t[["iso2", "iso3", "region", "people", "has_split", "urban_share", "C_total", "C_urban", "C_rural", "k"]].assign(
@@ -1106,11 +1157,13 @@ def run_fit(cfg, results_dir):
     return tables
 
 
-def country_table_out(t, fit, fallback, cap):
-    """Per country the r10k (km) and fringe width (km; empty: no cut) of a country method, and its shares."""
-    _, source = country_reach(t, fallback, cap)
+def country_table_out(t, fit, fallback, cap, reach_table=None, ratio=None):
+    """Per country the r10k (km) and fringe width (km; empty: no cut) of a country method, and its shares
+    (stand-in served shares against JMP's own targets; ``pipeline_ratio`` the ratio the targets were divided by)."""
+    _, source = country_reach(t if reach_table is None else reach_table, fallback, cap)
     g = np.asarray(fit["fringe_km"], dtype=float)
     return t[["iso2", "iso3", "region", "people", "has_split", "urban_share", "C_total", "C_urban", "C_rural", "k"]].assign(
+        pipeline_ratio=t["iso2"].map(ratio or {}).fillna(1.0),
         r10k_km=np.round(fit["r10k_urban"], 3), r10k_source=source,
         fringe_km=np.where(np.isfinite(g), np.round(g, 2), np.nan),
         served_urban=fit["served_urban"], served_rural=fit["served_rural"], served_total=fit["served_total"],
@@ -1160,6 +1213,145 @@ def distance_to_true_km(grid, lat_rows, dy_km, dx_km_equator, max_km, band_rows=
     return out
 
 
+def urban_blocks(raster, settings, urban_share):
+    """The 1 km blocks of ``raster`` and which are urban, as in ``histograms``: blocks ranked by
+    ``settings['ranking']`` (most urban first), the first ``urban_share`` of the people urban.
+
+    Returns (people per block, block-row latitudes, block transform, urban grid, people and rank of the
+    populated blocks), or a status string ("no people", "no JMP urban share").
+    """
+    factor = settings["aggregate_cells"]
+    sums, lon_cols, lat_rows, block_transform = block_grid(raster, factor)
+    r_idx, c_idx = np.nonzero(sums)
+    if len(r_idx) == 0:
+        return "no people"
+    if not np.isfinite(urban_share):
+        return "no JMP urban share"
+    lon, lat, people = lon_cols[c_idx], lat_rows[r_idx], sums[r_idx, c_idx]
+    density = people / block_area_km2(raster, factor, lat)
+    smod = (
+        smod_at(settings["smod_path"], lon, lat, settings["smod_strip_rows"])
+        if settings["ranking"] == "smod"
+        else np.zeros(len(people), dtype=np.int16)
+    )
+    q = cell_ranks(people, density, smod, settings["smod_classes"])[settings["ranking"]]
+    urban = np.zeros(sums.shape, dtype=bool)
+    urban[r_idx, c_idx] = q < urban_share
+    return sums, lat_rows, block_transform, urban, people, q
+
+
+def layer_country_shares(iso2, raster, settings, urban_share, geoms_wkb):
+    """People and served people, urban and rural, of ``iso2`` in a service-area layer (its polygons as WKB).
+
+    On the 100 m raster itself (a cell is served when its centre lies in a service area, as add_pop counts
+    whole cells); urban and rural from the 1 km blocks (``urban_blocks``). Without JMP's urban share every
+    block counts as urban.
+    """
+    import shapely
+    from rasterio.features import rasterize
+    from rasterio.windows import Window
+    from shapely.strtree import STRtree
+
+    row = {"iso2": iso2, "urban_share": urban_share}
+    blocks = urban_blocks(raster, settings, urban_share if np.isfinite(urban_share) else 1.0)
+    if isinstance(blocks, str):
+        return {**row, "status": blocks}
+    _, _, _, urban, _, _ = blocks
+    if not np.isfinite(urban_share):
+        urban = np.ones_like(urban)
+    factor = settings["aggregate_cells"]
+    geoms = shapely.from_wkb(geoms_wkb) if len(geoms_wkb) else np.array([], dtype=object)
+    tree = STRtree(geoms) if len(geoms) else None
+    totals = dict.fromkeys(("people_urban", "people_rural", "served_urban", "served_rural"), 0.0)
+    with rasterio.open(raster) as src:
+        height, width = src.height, src.width
+        strip = factor * max(1, 512 // factor)
+        for row0 in range(0, height, strip):
+            rows = min(strip, height - row0)
+            window = Window(0, row0, width, rows)
+            pop = src.read(1, window=window, masked=True).filled(0).astype(float)
+            pop = np.where(np.isfinite(pop) & (pop > 0), pop, 0.0)
+            if not pop.any():
+                continue
+            u = np.repeat(np.repeat(urban[row0 // factor : row0 // factor + math.ceil(rows / factor)], factor, 0), factor, 1)
+            u = u[:rows, :width]
+            totals["people_urban"] += float(pop[u].sum())
+            totals["people_rural"] += float(pop[~u].sum())
+            if tree is None:
+                continue
+            transform = src.window_transform(window)
+            left, top = transform.c, transform.f
+            right, bottom = left + transform.a * width, top + transform.e * rows
+            hits = tree.query(shapely.box(min(left, right), min(top, bottom), max(left, right), max(top, bottom)))
+            if len(hits) == 0:
+                continue
+            served = rasterize(
+                ((g, 1) for g in geoms[hits]), out_shape=(rows, width), transform=transform, fill=0, dtype="uint8"
+            ).astype(bool)
+            totals["served_urban"] += float(pop[served & u].sum())
+            totals["served_rural"] += float(pop[served & ~u].sum())
+    people = totals["people_urban"] + totals["people_rural"]
+    return {
+        **row, "status": "ok", "people": people, **totals,
+        "served_urban_share": totals["served_urban"] / totals["people_urban"] if totals["people_urban"] > 0 else np.nan,
+        "served_rural_share": totals["served_rural"] / totals["people_rural"] if totals["people_rural"] > 0 else np.nan,
+        "served_total_share": (totals["served_urban"] + totals["served_rural"]) / people if people > 0 else np.nan,
+    }  # fmt: skip
+
+
+def compute_layer_shares(cfg, layer_path, out_path):
+    """Urban, rural and total served shares of a service-area layer per country, against JMP's."""
+    import geopandas as gpd
+
+    country_col = load_config(script_name="create_voronoi")["country_output_column"]
+    _, alpha_2_to_3, _, _ = get_iso_codes()
+    jmp = read_jmp_urban_rural(
+        cfg["paths"]["jmp"], cfg["jmp_series"], int(cfg["year"]), int(cfg["reference_max_year_gap"])
+    ).set_index("iso3")
+    layer = gpd.read_file(layer_path, columns=[country_col])
+    layer = layer.to_crs(4326) if layer.crs is not None and layer.crs.to_epsg() != 4326 else layer
+    settings = {
+        "aggregate_cells": int(cfg["aggregate_cells"]),
+        "ranking": cfg["country_ranking"],
+        "smod_path": smod_path(cfg),
+        "smod_classes": [int(c) for c in cfg["smod_classes"]],
+        "smod_strip_rows": int(cfg["smod_strip_rows"]),
+    }
+    jobs, rows = {}, []
+    for iso2 in sorted(set(layer[country_col].dropna().astype(str))):
+        iso3 = alpha_2_to_3.get(iso2, "")
+        if iso3 not in jmp.index:
+            continue
+        raster = raster_for_year(iso2, cfg["paths"]["pop_tif_dir"], cfg["year"])
+        if not raster:
+            rows.append({"iso2": iso2, "status": "no raster"})
+            continue
+        share = float(jmp.loc[iso3, "urban_share"]) if bool(jmp.loc[iso3, "has_split"]) else np.nan
+        geoms = layer.loc[layer[country_col].astype(str) == iso2].geometry
+        jobs[iso2] = (raster, share, geoms[geoms.notna() & ~geoms.is_empty].to_wkb().to_numpy())
+    with ProcessPoolExecutor(max_workers=int(cfg["max_workers"])) as pool:
+        futures = {
+            pool.submit(layer_country_shares, iso, jobs[iso][0], settings, jobs[iso][1], jobs[iso][2]): iso
+            for iso in sorted(jobs, key=lambda iso: -os.path.getsize(jobs[iso][0]))
+        }
+        for done, future in enumerate(as_completed(futures), start=1):
+            row = future.result()
+            rows.append(row)
+            logger.info("[%d/%d] %s: %s", done, len(futures), row["iso2"], row["status"])
+    out = pd.DataFrame(rows)
+    out["iso3"] = out["iso2"].map(alpha_2_to_3)
+    ref = jmp.reindex(out["iso3"])
+    out = out.assign(
+        has_split=ref["has_split"].to_numpy(dtype=bool),
+        jmp_total=ref["total"].to_numpy(dtype=float),
+        jmp_urban=ref["urban"].to_numpy(dtype=float),
+        jmp_rural=ref["rural"].to_numpy(dtype=float),
+    ).sort_values("iso2")
+    with atomic_output(out_path) as tmp:
+        out.to_csv(tmp, index=False)
+    return out
+
+
 def near_town_land(iso2, raster, settings, urban_share, width_km):
     """The land a rural service area of ``iso2`` keeps: urban blocks and blocks within ``width_km`` of one.
 
@@ -1171,22 +1363,11 @@ def near_town_land(iso2, raster, settings, urban_share, width_km):
     from rasterio.features import shapes
     from shapely.geometry import shape
 
-    factor = settings["aggregate_cells"]
-    sums, lon_cols, lat_rows, block_transform = block_grid(raster, factor)
-    r_idx, c_idx = np.nonzero(sums)
     status = {"iso2": iso2, "fringe_km": width_km, "urban_share": urban_share}
-    if len(r_idx) == 0 or not np.isfinite(urban_share):
-        return None, {**status, "status": "no people" if len(r_idx) == 0 else "no JMP urban share"}
-    lon, lat, people = lon_cols[c_idx], lat_rows[r_idx], sums[r_idx, c_idx]
-    density = people / block_area_km2(raster, factor, lat)
-    smod = (
-        smod_at(settings["smod_path"], lon, lat, settings["smod_strip_rows"])
-        if settings["ranking"] == "smod"
-        else np.zeros(len(people), dtype=np.int16)
-    )
-    q = cell_ranks(people, density, smod, settings["smod_classes"])[settings["ranking"]]
-    urban = np.zeros(sums.shape, dtype=bool)
-    urban[r_idx, c_idx] = q < urban_share
+    blocks = urban_blocks(raster, settings, urban_share)
+    if isinstance(blocks, str):
+        return None, {**status, "status": blocks}
+    sums, lat_rows, block_transform, urban, people, q = blocks
     km_per_degree = EARTH_RADIUS_M / 1000.0 * math.pi / 180.0
     dy_km = abs(block_transform.e) * km_per_degree
     dx_km = abs(block_transform.a) * km_per_degree
@@ -1271,12 +1452,17 @@ def unpack(zip_path, folder):
 # --------------------------------------------------------------------------- #
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", choices=["fetch", "histograms", "fit", "masks"])
+    parser.add_argument("command", choices=["fetch", "histograms", "fit", "masks", "layer_shares", "ratio"])
     parser.add_argument(
         "--results",
         default=None,
         help="fit: folder with the outputs of histograms (default: paths.output_dir) or urban_rural_results.zip",
     )
+    parser.add_argument("--national", help="ratio: national_countries.csv of the size-measure validation")
+    parser.add_argument("--candidate", help="ratio: the layer's candidate name, e.g. v3_lvl6_bfcb25ur_sz_mult__a1")
+    parser.add_argument("--country-radius", help="ratio: the ur_country_radius.csv of the radii that layer was made with")
+    parser.add_argument("--layer", help="layer_shares: a service-area layer (create_voronoi output)")
+    parser.add_argument("--out", help="layer_shares: output csv")
     args = parser.parse_args(argv)
     cfg = load_config(script_name="urban_rural")
     if args.command == "fetch":
@@ -1285,6 +1471,14 @@ def main(argv=None):
         compute_histograms(cfg)
     elif args.command == "masks":
         compute_masks(cfg)
+    elif args.command == "ratio":
+        national = pd.read_csv(args.national, keep_default_na=False, na_values=[""])
+        radius = pd.read_csv(args.country_radius, keep_default_na=False, na_values=[""])
+        ratio = pipeline_ratio(national, args.candidate, radius)
+        items = [f"'{k}': {v:.3f}" for k, v in ratio.items()]
+        print("pipeline_ratio: {\n  " + ",\n  ".join(", ".join(items[i : i + 8]) for i in range(0, len(items), 8)) + "\n}")
+    elif args.command == "layer_shares":
+        compute_layer_shares(cfg, args.layer, args.out)
     else:
         results = cfg["paths"]["output_dir"] if args.results is None else args.results
         if re.search(r"\.zip$", results):
