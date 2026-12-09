@@ -555,3 +555,69 @@ def test_the_one_zip_of_the_folder_listing():
     assert ur.smod_zip_url("https://h/x/V2-0/", html) == "https://h/x/V2-0/GHS_SMOD_E2020_X.zip"
     with pytest.raises(ValueError, match="expected one .zip"):
         ur.smod_zip_url("https://h/x/", html + '<a href="other.zip">o</a>')
+
+
+def test_the_settlement_model_raster_is_picked_from_the_zip(tmp_path):
+    url = "https://h/x/V2-0/GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_V2_0.zip"
+    names = [
+        "GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_V2_0/GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_V2_0.tif",
+        "GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_V2_0/GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_UC_V2_0.tif",
+        "GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_V2_0/settlements.gpkg",
+        "GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_V2_0/GHSL_Data_Package_2023.pdf",
+    ]
+    assert ur.smod_member(names, url) == names[0]
+    assert ur.smod_member(["a/only.tif", "a/readme.pdf"], url) == "a/only.tif"
+    with pytest.raises(ValueError, match="no single GeoTIFF"):
+        ur.smod_member(["a.tif", "b.tif"], url)
+    _smod(tmp_path / "ok.tif", 5.0, 51.5, 6.0, 52.0, lambda x, y: np.full(x.shape, 30))
+    ur.check_smod(str(tmp_path / "ok.tif"))
+    _population(tmp_path / "geo.tif", np.ones((4, 4)))
+    with pytest.raises(ValueError, match="1 km projected"):
+        ur.check_smod(str(tmp_path / "geo.tif"))
+
+
+def test_fetch_keeps_the_zip_and_extracts_the_named_raster(tmp_path, monkeypatch):
+    import zipfile
+
+    _smod(tmp_path / "src.tif", 5.0, 51.5, 6.0, 52.0, lambda x, y: np.full(x.shape, 21))
+    stem = "GHS_SMOD_E2020_GLOBE_R2023A_54009_1000_V2_0"
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.write(tmp_path / "src.tif", f"{stem}/{stem}.tif")
+        archive.writestr(f"{stem}/other_V2_0.tif", b"not a raster")
+        archive.writestr(f"{stem}/boundaries.gpkg", b"x")
+    listing = f'<a href="../">Parent</a><a href="{stem}.zip">{stem}.zip</a>'
+
+    class Response:
+        def __init__(self, body):
+            self.body, self.text = body, body.decode() if isinstance(body, bytes) and body[:1] == b"<" else ""
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            for i in range(0, len(self.body), chunk_size):
+                yield self.body[i : i + chunk_size]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    calls = []
+
+    class Session:
+        def get(self, url, timeout, stream=False):
+            calls.append(url)
+            return Response(listing.encode() if url.endswith("/") else payload.read_bytes())
+
+    monkeypatch.setattr(ur, "requests_session_with_retries", lambda: Session())
+    cfg = {"smod_url": "https://h/x/V2-0/", "request_timeout_seconds": 5, "paths": {"smod_dir": str(tmp_path / "smod")}}
+    ur.fetch_smod(cfg)
+    assert calls == ["https://h/x/V2-0/", f"https://h/x/V2-0/{stem}.zip"]
+    assert (tmp_path / "smod" / f"{stem}.zip").exists()
+    with rasterio.open(tmp_path / "smod" / "ghs_smod.tif") as src:
+        assert src.read(1).max() == 21
+    ur.fetch_smod(cfg)  # the kept zip is not downloaded again
+    assert calls[-1] == "https://h/x/V2-0/"

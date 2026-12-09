@@ -56,7 +56,6 @@ Countries without JMP's urban and rural values use the total in every method.
 from __future__ import annotations
 
 import argparse
-import io
 import logging
 import math
 import os
@@ -117,24 +116,61 @@ def smod_zip_url(listing_url, html):
     return listing_url.rstrip("/") + "/" + names[0]
 
 
+def smod_member(names, zip_url):
+    """The settlement-model GeoTIFF of the zip: the one named like the zip (the zip also holds other files)."""
+    stem = os.path.splitext(os.path.basename(zip_url))[0]
+    tifs = [m for m in names if m.lower().endswith(".tif")]
+    named = [m for m in tifs if os.path.splitext(os.path.basename(m))[0] == stem]
+    if len(named) == 1:
+        return named[0]
+    if len(tifs) == 1:
+        return tifs[0]
+    raise ValueError(f"{zip_url}: no single GeoTIFF named {stem}.tif in the zip; its files: {names}")
+
+
+def check_smod(path):
+    """Stop unless ``path`` is a 1 km projected raster of integer classes (GHS-SMOD)."""
+    with rasterio.open(path) as src:
+        res = (abs(src.transform.a), abs(src.transform.e))
+        if src.crs is None or src.crs.is_geographic or not all(abs(r - 1000.0) < 1.0 for r in res):
+            raise ValueError(f"{path}: expected a 1 km projected raster (World Mollweide), got {src.crs} at {res}")
+        if not np.issubdtype(np.dtype(src.dtypes[0]), np.integer):
+            raise ValueError(f"{path}: expected integer settlement classes, got {src.dtypes[0]}")
+        logger.info("GHS-SMOD raster: %d x %d cells, %s, nodata %s", src.width, src.height, src.dtypes[0], src.nodata)
+
+
 def fetch_smod(cfg):
-    """Download the GHS-SMOD zip in the folder ``smod_url`` and extract its GeoTIFF to ``paths.smod_dir``."""
+    """Download the GHS-SMOD zip in the folder ``smod_url`` (kept next to it) and extract its GeoTIFF.
+
+    Every step is logged, so a failure shows how far it got.
+    """
     folder = cfg["paths"]["smod_dir"]
     os.makedirs(folder, exist_ok=True)
     session = requests_session_with_retries()
     timeout = int(cfg["request_timeout_seconds"])
+    logger.info("listing %s", cfg["smod_url"])
     listing = session.get(cfg["smod_url"], timeout=timeout)
     listing.raise_for_status()
     url = smod_zip_url(cfg["smod_url"], listing.text)
-    response = session.get(url, timeout=timeout)
-    response.raise_for_status()
-    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-        tifs = [m for m in archive.namelist() if m.lower().endswith(".tif")]
-        if len(tifs) != 1:
-            raise ValueError(f"{url}: expected one GeoTIFF in the zip, found {tifs}")
+    zip_path = os.path.join(folder, os.path.basename(url))
+    if os.path.exists(zip_path):
+        logger.info("zip already downloaded: %s", zip_path)
+    else:
+        logger.info("downloading %s", url)
+        with session.get(url, timeout=timeout, stream=True) as response:
+            response.raise_for_status()
+            with atomic_output(zip_path) as tmp, open(tmp, "wb") as f:
+                for chunk in response.iter_content(chunk_size=1 << 20):
+                    f.write(chunk)
+        logger.info("downloaded %d bytes", os.path.getsize(zip_path))
+    with zipfile.ZipFile(zip_path) as archive:
+        names = archive.namelist()
+        logger.info("zip holds: %s", names)
+        member = smod_member(names, url)
         with atomic_output(smod_path(cfg)) as tmp, open(tmp, "wb") as f:
-            f.write(archive.read(tifs[0]))
-    logger.info("GHS-SMOD: %s from %s (%d bytes zipped)", tifs[0], url, len(response.content))
+            f.write(archive.read(member))
+    check_smod(smod_path(cfg))
+    logger.info("GHS-SMOD: %s -> %s", member, smod_path(cfg))
 
 
 def smod_path(cfg):
