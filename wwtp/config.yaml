@@ -1025,9 +1025,12 @@ release_export:
   weight_method: null
   weight_func: null
   dynamic_buffering: null
-  # the released layer: combined_25 with the spread rule, the best of the four globally (validation of the
-  # 20 Nov run: country totals and plants; Eren, 20 Nov 2026)
-  size_measure: 'combined_25_spread'
+  # the released layer: combined_25 with each country's own radius from JMP's urban share and the rural cut
+  # (radius_calibration.combined_25_ur; Eren, 9 Dec 2026), after the size-measure validation of 9 Dec: urban /
+  # rural / total gap to JMP 8.3 / 5.2 / 5.7 pp -> 2.8 / 3.9 / 2.6 pp, Eurostat 10.0 -> 8.2 pp, GB, NL, US and
+  # HydroWASTE plants slightly better, UWWTD agglomerations slightly worse (x1.97 -> x2.03). Before:
+  # combined_25_spread (Eren, 20 Nov 2026).
+  size_measure: 'combined_25_ur'
   approach: 1
   layers: {areas: 'WWTP_SERVICE_AREAS', points: 'WWTP_LOCATIONS'}
   # The attribute columns of both layers (the points layer: without WKT_WWTP, WKT_SERVICE_AREA last), named
@@ -2438,7 +2441,7 @@ urban_rural:
   # fit: the sizes of the histograms it reads, and the released rule (create_voronoi.radius_calibration)
   # whose urban and rural served shares it reports
   fit_size_measure: 'combined_25'
-  released_size_measure: 'combined_25_spread'
+  released_size_measure: 'combined_25_spread'   # its rule (by_connection): the baseline; combined_25_ur falls back to it
   fit_rankings: ['density', 'smod']
   # total: the released calibration (served share = JMP total); urban: urban served share = JMP urban;
   # joint: one r10k, least squares of urban and rural served people; two_reach: urban cells and rural
@@ -2521,7 +2524,7 @@ figure1:
     combined_dir: '{data_dir}/figures/fig1/combined'
     # HeiGIT plants with their attributes, read by fid (the tanks panel: tank areas, plant types): the CSV that
     # figures/fig1/00a_release_inputs.py plants writes from a release file (plant list v3: the released layer,
-    # HeiGIT_WWTP_v3_lvl6_bfcb25s_sz_mult.gpkg); a release GeoPackage itself also works
+    # HeiGIT_WWTP_v3_lvl6_bfcb25ur_sz_mult.gpkg since 9 Dec 2026, before bfcb25s); a release GeoPackage itself also works
     heigit_attrs: '{data_dir}/figures/fig1/match/data/heigit_attrs.csv'
     # HydroBASINS v1c: hybas_lev03/04_v1c.gpkg, and HYBAS_ID -> PFAF_ID tables of the levels the plants and the
     # non-served areas carry: hybas_lev08/09_v1c_attributes.csv, hybas_lev06_pipeline_attributes.csv (v3)

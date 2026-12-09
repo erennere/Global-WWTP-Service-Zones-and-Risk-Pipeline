@@ -81,6 +81,8 @@ def build_html(path, measure):
     cfg = load_config("create_voronoi", size_measure=measure)
     rc = cfg["radius_calibration"][measure]
     rule = rc["by_connection"]
+    own = rc.get("by_country") or {}  # combined_25_ur: each country's own r_c
+    cut = rc.get("rural_fringe_km") or {}
     spread_words, spread_term = "", ""
     if rule["spread_slope"] != 0:  # the radius also grows with how spread out the country's people live
         spread_words = (" and with its settled area S<sub>c</sub>, the km&sup2; of 1 km cells with people per "
@@ -211,10 +213,18 @@ def build_html(path, measure):
          f"below), normalised across the plants of its basin ({code('HYBAS_ID')}). A plant takes the land where "
          f"distance / &radic;P is smallest, so at equal density its area grows in proportion to its size."),
         (code("buffer_length"), f"The plant's maximum service radius (m): r<sub>c</sub> &times; (P / 10,000)"
-         f"<sup>{rc['radius_exponent']:g}</sup>, at most {cfg['max_buffer'] / 1000:g} km. r<sub>c</sub>, the radius "
-         f"of a plant of 10,000 people in country c, grows with the share C<sub>c</sub> of its people connected "
-         f"to treatment (JMP){spread_words}: r<sub>c</sub> = min({rule['max_km']:g} km, exp({rule['intercept']:.3f} "
-         f"+ {rule['slope']:.3f} &middot; logit C<sub>c</sub>{spread_term}))."),
+         f"<sup>{rc['radius_exponent']:g}</sup>, at most {cfg['max_buffer'] / 1000:g} km. " + (
+            f"r<sub>c</sub>, the radius of a plant of 10,000 people in country c, is set for each of {len(own)} "
+            f"countries so that the service areas serve JMP's share of the country's urban people connected to "
+            f"treatment (without JMP's urban and rural values: of all its people), at most {rule['max_km']:g} km; "
+            f"the other countries take r<sub>c</sub> = min({rule['max_km']:g} km, exp({rule['intercept']:.3f} + "
+            f"{rule['slope']:.3f} &middot; logit C<sub>c</sub>{spread_term})), C<sub>c</sub> the share of its "
+            f"people connected to treatment (JMP){spread_words}." if own else
+            f"r<sub>c</sub>, the radius of a plant of 10,000 people in country c, grows with the share "
+            f"C<sub>c</sub> of its people connected to treatment (JMP){spread_words}: r<sub>c</sub> = "
+            f"min({rule['max_km']:g} km, exp({rule['intercept']:.3f} + {rule['slope']:.3f} &middot; logit "
+            f"C<sub>c</sub>{spread_term}))."
+        )),
         (code("<year>_zonal_sum") + f" ({span})", "People (WorldPop 100 m constrained, R2024B) within "
          f"the plant's service area in that year: the population estimate of the plant.{projected}"),
         (code("<year>_zonal_std") + f" ({span})", "Standard deviation of the 100 m population cells "
@@ -226,6 +236,13 @@ def build_html(path, measure):
         f"<p>Each plant's service area is the part of its HydroBASINS level-6 basin that it wins in a weighted "
         f"Voronoi diagram ({code('weights')}), cut to a circle of radius {code('buffer_length')} around the plant and "
         f"to the plant's country. Land in a basin outside every circle is served by no plant.</p>"
+        + (f"<p><b>Rural land.</b> In {len(cut)} countries where the circles take in more rural people than JMP "
+           f"reports connected, a service area keeps only urban land (1&nbsp;km cells, the most urban first, up to "
+           f"JMP's urban share of the people; GHS-SMOD 2020 and density), the land within a width of it set for each "
+           f"country so that the service areas serve JMP's rural share (median "
+           f"{float(np.median(list(cut.values()))):.1f}&nbsp;km), and a disc of that width around the plant.</p>"
+           if cut else "")
+        +
         f"<p><b>Plant size P in this file (size measure <i>{measure}</i>):</b> {MEASURES[measure]}. The reported "
         f"size is HydroWASTE's {code('POP_SERVED')} (not {code('QUAL_POP')} 4), else the US CWNS 2022 population "
         f"served, else the UWWTD load entering the plant (p.e.). The tank estimate is log<sub>10</sub> P = "
@@ -253,7 +270,10 @@ def build_html(path, measure):
         f"{code('HW_RIVER_DIS')}.</li>"
         f"<li>Text such as &lsquo;&lt;NA&gt;&rsquo; that stood for a missing value in the first release (e.g. in "
         f"{code('uwwCode')}, {code('WWTP_NAME')}) is now empty.</li>"
-        "</ul>"
+        + (f"<li>The service radius of each country is set so that the service areas serve JMP's share of its urban "
+           f"people connected to treatment, and rural land far from towns and plants is left out where the circles "
+           f"would serve more rural people than JMP reports ({code('buffer_length')}; Method).</li>" if own else "")
+        + "</ul>"
     )  # fmt: skip
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{html.escape(name)} — Column Documentation</title>
 <style>

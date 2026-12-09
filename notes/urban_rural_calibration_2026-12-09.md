@@ -246,6 +246,19 @@ Size-measure validation (round 1 in brackets):
   over-served by the released rule, 89 vs 78 %; now 78 %), SA, CA at the 8 km cap.
 Recommendation: switch the release to combined_25_ur (awaiting Eren).
 
+## Release switched to combined_25_ur (Eren, 9 Dec: "yes")
+- `release_export.size_measure: 'combined_25_ur'`: the release file becomes
+  data/release/HeiGIT_WWTP_v3_lvl6_bfcb25ur_sz_mult.gpkg (the bfcb25s file stays as it is).
+- The column documentation (docs/release/column_documentation.py) describes the per-country radius
+  (buffer_length) and the rural cut (Method, What is new) when the size measure has them.
+- Cluster: release_export (with the discharge and outfall columns), discharge_validation and
+  outfall_area_check on the new file, and the non-served urban areas of the new variant for Figure 1 c
+  (create_rasters, find_unserved_pop, fig1_non_served_release). Then Figure 1 again from the new release
+  (container, as on 25 Nov: claude/fig1_v3_release_method.md).
+- `urban_rural.released_size_measure` stays combined_25_spread: its rule is the fit's baseline and
+  combined_25_ur's fallback (the same by_connection).
+- Still to update by hand: paper/methods_calibration.tex and the methodology write-up describe the spread rule.
+
 ## Found on the way
 
 - Since 1 Dec (3077e68, discharge validation) `connection_radius.paths.validation_dir` resolved to
