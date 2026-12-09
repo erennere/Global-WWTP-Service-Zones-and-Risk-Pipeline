@@ -221,6 +221,31 @@ neighbouring plants; the pipeline layer served fewer people (median 3 % fewer; A
   100 m raster with the 1 km urban blocks of the stand-in (layer_shares/*.csv).
 - Round-1 validation results kept in Claude's container (the cluster run overwrites size_measures/).
 
+## Correction round on the cluster (9 Dec 22:16-23:48 CET, p120; ur_layers2.out)
+9 of 9 steps, no errors; cluster fit = config values; masks ok for all 50 countries.
+
+Urban and rural served shares of the real layers (layer_shares, 102 countries with JMP's split; mean |gap| /
+people-weighted / mean bias, pp):
+
+| | released cb25s | cb25ur corrected |
+|---|---|---|
+| urban | 8.26 / 4.51 / -3.76 | 2.78 / 1.09 / -2.50 |
+| rural | 5.24 / 3.33 / -1.57 | 3.92 / 1.58 / -3.78 |
+| total | 5.68 / 3.41 / -2.75 | 2.63 / 1.00 / -2.56 |
+
+Size-measure validation (round 1 in brackets):
+- per plant: GB 1.398 -> 1.395 (1.393), NL 1.259 -> 1.255 (1.250), US 1.605 -> 1.549 (1.540), HydroWASTE
+  1.830 -> 1.791 (1.759), UWWTD 1.973 -> 2.034 (2.084; still worse).
+- JMP total (102): MAE 6.95 -> 3.56 (4.63), median 3.75 -> 0.51, bias -3.97 -> -3.44; world 39.7 % -> 39.0 %
+  (37.4 %), JMP 39.9 %.
+- Eurostat (independent): MAE 10.04 -> 8.18, people-weighted 6.71 -> 4.97, bias -6.77 -> -7.27.
+- OECD (independent): MAE 11.37 -> 10.37, people-weighted 8.13 -> 8.76, bias -9.27 -> -10.00.
+- SDG regions: all within +-2.2 pp except Northern Africa and Western Asia (-4.2) and Australia/NZ (-23.9, as
+  released).
+- Still under JMP rural: MX 17 vs 25 %, TR 30 vs 44 %, EG 28 vs 36 %, IT 46 vs 74 % (IT's urban was
+  over-served by the released rule, 89 vs 78 %; now 78 %), SA, CA at the 8 km cap.
+Recommendation: switch the release to combined_25_ur (awaiting Eren).
+
 ## Found on the way
 
 - Since 1 Dec (3077e68, discharge validation) `connection_radius.paths.validation_dir` resolved to
