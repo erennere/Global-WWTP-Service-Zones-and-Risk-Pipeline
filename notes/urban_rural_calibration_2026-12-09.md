@@ -93,6 +93,60 @@ cluster: `snakemake urban_rural`.
    intersected with (urban cells buffered by g, plus the plant buffered by g).
 4. Ranking: the one whose urban cells agree better with INEGI's urban localities and fit better.
 
+## Results of the global run (9 Dec, 173 countries, 121 of them with JMP's split)
+Cluster run of 9 Dec 17:16 (p117), histograms on SLURM 16414963 in 10 min; the GHS-SMOD download timed
+out once at JRC and succeeded on Snakemake's retry. The ES agglomeration polygons are missing on the
+cluster, so the plant check has US, GB, IE, NL. Fit rerun with p118 on the cluster's histograms.
+
+**Released rule (diagnostic, in sample).** No systematic composition problem: below 50 % connected the
+urban part of the served people is 0.885-0.892 against JMP's 0.935 (pre-set alarm: 10 pp), urban -2.3 pp,
+rural +1.5 to +2.3 pp (alarm: 5 pp); 50-80 % connected: rural -4.5 to -6.1 pp. Large single misses,
+served against JMP: ZA rural 25.6 / 4.5 %, IR rural 12.2 / 0.4 %, US rural 48.7 / 39.5 %, BR total
+57.6 / 41.7 %, EG urban 90 / 62 %, MX rural 17.1 / 25.1 %, TR rural 31.6 / 44.3 %.
+
+**Methods** (smod ranking; density ranking the same within 0.3 pp; JMP errors region left out except the
+trim width, which is solved per country like k; plant error = class-balanced error on the catchments,
+paired bootstrap against `total`):
+
+| method | mean pw urban/rural pp | urban pw | rural pw | total MAE | SDG 6.3.1 MAE | plant error | worse than total |
+|---|---|---|---|---|---|---|---|
+| total (released) | 3.41 | 4.37 | 2.46 | 6.32 | 10.71 | x1.411 | - |
+| urban | 3.43 | 4.53 | 2.32 | 6.70 | 10.76 | x1.432 | 100 % |
+| joint | 3.15 | 4.15 | 2.16 | 6.14 | 10.48 | x1.406 | 0 % |
+| two_reach | 3.73 | 4.53 | 2.93 | 6.54 | 10.90 | x1.376 | 0 % |
+| fringe | 4.16 | 4.53 | 3.79 | 6.61 | 11.61 | x1.378 | 0 % |
+| total_trim | 2.70 | 4.37 | 1.03 | 6.15 | 11.03 | x1.370 | 0 % |
+| **joint_trim** | **2.42** | 4.15 | **0.69** | **6.03** | 10.88 | **x1.369** | 0 % |
+
+Per catchment set (smod; total -> joint_trim): US x1.561 -> x1.482, IE x1.447 -> x1.356, GB x1.412 ->
+x1.408, NL unchanged (x1.227, x1.257). Mexico's localities unchanged (Mexico is not trimmed: the reach
+serves 17 % of the rural people, JMP 25 %; INEGI's drainage share counts septic tanks, so it is a weak
+reference anyway).
+
+What the numbers say:
+- `fringe` with one fitted width fails nationally: in about 60 % of the countries even the whole circle
+  serves fewer rural people than JMP reports (no fringe width reaches the target), those countries drop
+  out of the width fit, the width is fitted on the rest (median ~1 km) and rural people are under-served
+  by 5.5 pp on average. Fitting with the unreachable countries at the 50 km cap (`fringe_censored`,
+  script only) fixes the national rural error but loses the per-plant gain (x1.432). One width across
+  countries cannot do both.
+- What works is the asymmetric version of the same geometry: keep the reach, and only where it serves
+  more rural people than JMP reports, serve rural cells only within a width of the urban fabric or of
+  their own plant, the width solved for that country from JMP's rural share (k is already solved per
+  country from JMP's total). 52 of 121 split countries are trimmed (3.35 bn people), median width 0.9 km;
+  width ~0.1-0.6 km where JMP's rural share is ~0 (BD, NP, IR, ZA, KE), 2-3 km in US, IE, EG, 5-7 km in
+  DE, RU, GB. Countries where the reach serves too few rural people (MX, TR, CN) are not touched.
+- The national JMP rural error of the trims is not an independent test (the width is set from it). The
+  independent test is the plant check: better than `total` in every bootstrap sample, the gain where
+  the released rule over-serves rural land (US, IE).
+- `joint` alone (coefficients a 1.015, b 0.220, c 0.255 against 0.952, 0.229, 0.285) passes the pre-set
+  rule but the gain is small; it adds 0.03 pp per plant on top of the trim's 0.04.
+
+**Recommendation:** `joint_trim`. In create_voronoi: r10k from the joint coefficients; then, per country
+with JMP's split whose served rural share exceeds JMP's, the circle intersected with (urban cells buffered
+by g) union (plant buffered by g) for the rural cells, g from the fit output (`ur_fit_countries.csv`,
+method joint_trim, `fringe_km`). Countries without the split or served too little keep the circle.
+
 ## Found on the way
 
 - Since 1 Dec (3077e68, discharge validation) `connection_radius.paths.validation_dir` resolved to

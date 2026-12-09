@@ -1236,7 +1236,7 @@ class JmpSeries(Strict):
     urban_share: str
 
 
-UrbanRuralMethod = Literal["total", "urban", "joint", "two_reach", "fringe"]
+UrbanRuralMethod = Literal["total", "urban", "joint", "two_reach", "fringe", "total_trim", "joint_trim"]
 
 
 class UrbanRural(Section):

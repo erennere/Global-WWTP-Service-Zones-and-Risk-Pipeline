@@ -313,7 +313,7 @@ def test_urban_and_rural_targets_are_met_in_sample_and_improve_the_rural_error()
         assert rural_share[inside] == pytest.approx(t["C_rural"].to_numpy()[inside], abs=0.005)
     # one reach on the total misses the rural share where urban and rural differ a lot
     assert np.mean(np.abs(sr[split] - t["C_rural"].to_numpy()[split])) > 0.03
-    fits = ur.fit_methods(t, meta, list(ur.METHODS), cap=40.0, fringe_cap=50.0)
+    fits = ur.fit_methods(t, meta, list(ur.METHODS), cap=40.0, fringe_cap=50.0, fringe_grid=FRINGE_GRID)
     rows = {r["method"]: r for r in ur.error_rows(t, fits, "density", [])}
     assert rows["fringe"]["rural_mean_abs_pp"] < rows["total"]["rural_mean_abs_pp"]
     assert rows["fringe"]["urban_mean_abs_pp"] < rows["total"]["urban_mean_abs_pp"]
@@ -322,6 +322,37 @@ def test_urban_and_rural_targets_are_met_in_sample_and_improve_the_rural_error()
     no_split = ~split
     assert fits["fringe"]["r10k_urban"][no_split] == pytest.approx(fits["urban"]["r10k_urban"][no_split])
     assert np.all(np.isinf(fits["fringe"]["fringe_km"][no_split]))
+
+
+def test_the_trim_brings_over_served_rural_people_down_to_jmp_and_leaves_the_rest_alone():
+    """Where a reach serves more rural people than JMP reports, the width solved for that country serves
+    JMP's rural share; urban cells, countries served too little and countries without JMP's split keep
+    every cell of the reach."""
+    hists, meta, countries, jmp = _synthetic_world()
+    t = ur.country_table(hists, meta, "density", countries, jmp, "combined_25", LIMITS, GRID, FRINGE_GRID)
+    # the total's reach over-serves the rural people; half of it under JMP's rural reach serves too few
+    every_other = np.arange(len(t)) % 2 == 1
+    reach = np.where(every_other, t["needed_rural"].to_numpy() / 2, t["needed_total"].to_numpy())
+    no_fringe = np.full(len(t), np.inf)
+    su, sr, _ = ur.served_shares(t, meta, reach, reach, no_fringe)
+    g = ur.trim_width(t, meta, reach, FRINGE_GRID)
+    split, c_r = t["has_split"].to_numpy(), t["C_rural"].to_numpy()
+    over = split & (sr > c_r)
+    assert over.any() and (split & (sr <= c_r)).any() and (~split).any()
+    assert np.all(np.isfinite(g[over])) and np.all(np.isinf(g[~over]))
+    su2, sr2, _ = ur.served_shares(t, meta, reach, reach, g)
+    assert su2 == pytest.approx(su)
+    reachable = over & (g > FRINGE_GRID[0])
+    assert sr2[reachable] == pytest.approx(c_r[reachable], abs=0.005)
+    assert np.all(sr2[over] <= sr[over]) and sr2[~over] == pytest.approx(sr[~over], nan_ok=True)
+    # as a method: the reach of the base method, trimmed with the left-out reach
+    fits = ur.fit_methods(t, meta, ["joint", "joint_trim"], cap=40.0, fringe_cap=50.0, fringe_grid=FRINGE_GRID)
+    assert fits["joint_trim"]["r10k_urban_left_out"] == pytest.approx(fits["joint"]["r10k_urban_left_out"])
+    assert fits["joint_trim"]["served_urban"] == pytest.approx(fits["joint"]["served_urban"])
+    expected = ur.trim_width(t, meta, fits["joint"]["r10k_rural_left_out"], FRINGE_GRID)
+    assert fits["joint_trim"]["fringe_km_left_out"] == pytest.approx(expected)
+    with pytest.raises(ValueError, match="fringe grid"):
+        ur.fit_methods(t, meta, ["joint_trim"], cap=40.0, fringe_cap=50.0)
 
 
 def test_the_fringe_width_serves_the_peri_urban_ring_and_two_reaches_the_cells_near_the_plant():
@@ -528,7 +559,7 @@ def test_histograms_command_writes_what_fit_reads(tmp_path, monkeypatch):
         "plant_bootstrap_samples": 5, "plant_bootstrap_seed": 0, "paths": {"jmp": "-", "output_dir": str(tmp_path / "fit")},
     }  # fmt: skip
     results = ur.unpack(str(out / "urban_rural_results.zip"), str(tmp_path / "unpacked"))
-    monkeypatch.setattr(ur, "fit_methods", lambda t, meta, methods, cap, fringe_cap: _fits_in_sample(t, meta, methods))
+    monkeypatch.setattr(ur, "fit_methods", lambda t, meta, methods, cap, fringe_cap, fringe_grid=None: _fits_in_sample(t, meta, methods))
     tables = ur.run_fit(fit_cfg, results)
     assert {"ur_fit_plants.csv", "ur_fit_districts.csv", "ur_released.csv"} <= set(tables)
     assert set(tables["ur_fit_districts.csv"]["localities"]) == {"urban localities", "rural localities", "all"}

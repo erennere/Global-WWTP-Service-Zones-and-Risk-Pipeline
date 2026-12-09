@@ -2374,7 +2374,10 @@ urban_rural:
   # cells each with their own r10k (logit of JMP urban and rural share); fringe: one r10k from the urban
   # share, rural cells inside the circle served only within the fringe width of the urban fabric or of
   # their own plant (width from JMP's rural share): a town plant serves the peri-urban ring on every side
-  fit_methods: ['total', 'urban', 'joint', 'two_reach', 'fringe']
+  # total_trim, joint_trim: the reach of total or joint; where it serves more of a country's rural people
+  # than JMP reports, rural cells served only within a fringe width solved for that country (as k is
+  # solved from JMP's total); elsewhere untouched
+  fit_methods: ['total', 'urban', 'joint', 'two_reach', 'fringe', 'total_trim', 'joint_trim']
   fit_grid_km: {start: 0.01, stop: 200.0, count: 500}   # threshold radii searched for the needed r10k
   fringe_grid_km: {start: 0.1, stop: 50.0, count: 300}  # fringe widths searched (up to the last fringe edge)
   fringe_cap_km: 50.0         # largest predicted fringe width

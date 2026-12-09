@@ -102,7 +102,7 @@ RESULT_FILES = (
     "reference_table.csv",
 )
 RANKINGS = ("density", "smod")
-METHODS = ("total", "urban", "joint", "two_reach", "fringe")
+METHODS = ("total", "urban", "joint", "two_reach", "fringe", "total_trim", "joint_trim")
 
 
 # --------------------------------------------------------------------------- #
@@ -674,6 +674,31 @@ METHOD_PARTS = {  # per method: (needed radius column, connected share predictor
     "fringe": (("urban", "C_urban"), ("urban", "C_urban")),
 }
 FRINGE_METHODS = ("fringe",)
+# the reach of another method; rural cells then served only within a fringe width set per country, in the
+# countries where that reach serves more of the rural people than JMP reports (as k is set from JMP's total)
+TRIM_METHODS = {"total_trim": "total", "joint_trim": "joint"}
+METHOD_PARTS.update({name: METHOD_PARTS[base] for name, base in TRIM_METHODS.items()})
+
+
+def trim_width(t, meta, r10k, fringe_grid):
+    """Per country the fringe width (km) at which reach ``r10k`` serves JMP's rural share.
+
+    Infinite (no trim) without JMP's split, without rural people, and where the reach serves no more of the
+    rural people than JMP reports; the smallest grid value where even that serves too many.
+    """
+    edges, fringe_edges = meta["edges"], meta["fringe_edges"]
+    out = np.full(len(t), np.inf)
+    for i, (split, h, pr, target, r, f) in enumerate(
+        zip(t["has_split"], t["h_fringe"], t["people_rural"], t["C_rural"], r10k, t["factor"])
+    ):
+        if not split or pr <= 0:
+            continue
+        reach = r * f
+        if served_rural(edges, fringe_edges, h, reach, np.inf) / pr <= target:
+            continue
+        served = np.array([served_rural(edges, fringe_edges, h, reach, g) for g in fringe_grid])
+        out[i] = needed_value(fringe_grid, served, pr, target)[0]
+    return out
 
 
 def fit_reach(t, needed, predictor, cap, train):
@@ -704,8 +729,14 @@ def served_shares(t, meta, r_urban, r_rural, fringe_km):
         return su / pu, np.where(pr > 0, sr / pr, np.nan), (su + sr) / (pu + pr)
 
 
-def fit_methods(t, meta, methods, cap, fringe_cap):
-    """Per method: coefficients on all countries and the served shares with each SDG region left out."""
+def fit_methods(t, meta, methods, cap, fringe_cap, fringe_grid=None):
+    """Per method: coefficients on all countries and the served shares with each SDG region left out.
+
+    Trim methods (``TRIM_METHODS``) need ``fringe_grid``: their widths are solved per country, with the
+    left-out reach for the left-out shares and with the reach fitted on all countries for ``fringe_km``.
+    """
+    if any(m in TRIM_METHODS for m in methods) and fringe_grid is None:
+        raise ValueError("trim methods need the fringe grid")
     out, regions = {}, t["region"].to_numpy()
     all_rows = np.ones(len(t), dtype=bool)
     split = t["has_split"].to_numpy()
@@ -726,6 +757,9 @@ def fit_methods(t, meta, methods, cap, fringe_cap):
         g_all = np.full(len(t), np.inf)
         if fringe:
             g_all[split] = predict_reach(t[split], coef_g, "C_rural", fringe_cap)
+        if method in TRIM_METHODS:
+            g = trim_width(t, meta, r_r, fringe_grid)
+            g_all = trim_width(t, meta, predict_reach(t, coef_r, pred_r, cap), fringe_grid)
         su, sr, st = served_shares(t, meta, r_u, r_r, g)
         out[method] = {
             "coef_urban": coef_u,
@@ -768,8 +802,9 @@ def error_rows(t, fits, ranking, checks):
             "total_mean_abs_pp": float(np.mean(np.abs(et))),
             "total_bias_pp": float(np.mean(et)),
             "total_people_weighted_pp": float(np.sum(np.abs(et) * wt) / wt.sum()),
-            "urban_part_mean_abs_pp": float(np.mean(np.abs(urban_part(f, t)[rural] - jmp_urban_part(t)[rural])) * 100),
-            "fringe_km_median": float(np.median(f["fringe_km_left_out"][split])),
+            "urban_part_mean_abs_pp": float(np.nanmean(np.abs(urban_part(f, t)[rural] - jmp_urban_part(t)[rural])) * 100),
+            "fringe_countries": int(np.isfinite(g := f["fringe_km_left_out"][split]).sum()),
+            "fringe_km_median": float(np.median(g[np.isfinite(g)])) if np.isfinite(g).any() else np.nan,
             **{f"coef_urban_{n}": v for n, v in zip("abc", f["coef_urban"])},
             **{f"coef_rural_{n}": v for n, v in zip("abc", f["coef_rural"])},
             **{f"coef_fringe_{n}": v for n, v in zip("abc", f["coef_fringe"])},
@@ -958,7 +993,9 @@ def run_fit(cfg, results_dir):
         t = country_table(hists, meta, ranking, countries, jmp, measure, limits, grid, fringe_grid)
         for source in cfg["check_references"]:
             t[f"check_{source}"] = refs[f"{source}_share"].reindex(t["iso3"]).to_numpy(dtype=float)
-        fits = fit_methods(t, meta, cfg["fit_methods"], float(cfg["cap_km"]), float(cfg["fringe_cap_km"]))
+        fits = fit_methods(
+            t, meta, cfg["fit_methods"], float(cfg["cap_km"]), float(cfg["fringe_cap_km"]), fringe_grid
+        )
         # the released rule (fitted on all countries with the total, the shares here are in sample)
         rel = predict_reach(
             t, (released["intercept"], released["slope"], released["spread_slope"]), "C_total", released["max_km"]
