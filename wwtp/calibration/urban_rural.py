@@ -44,6 +44,11 @@ Methods of ``fit``: per country the r10k it needs (divided by k ** e, k the nati
     joint       one r10k for the least squares of urban and rural served people against JMP; C = total
     two_reach   urban cells with r10k from urban served share = JMP urban (C = urban), rural cells with
                 their own r10k from rural served share = JMP rural (C = rural)
+    fringe      one r10k from urban served share = JMP urban (C = urban); inside the circle a rural cell is
+                served only within the fringe width g of the urban fabric or of its own plant, g from rural
+                served share = JMP rural (log g = a + b logit(C rural) + c log(A)). A town's plant thus serves
+                the peri-urban fringe on every side of the town, not only the rural cells near the plant
+                (two_reach measures the rural reach from the plant), and a village plant its village.
 
 Countries without JMP's urban and rural values use the total in every method.
 """
@@ -98,7 +103,7 @@ RESULT_FILES = (
     "reference_table.csv",
 )
 RANKINGS = ("density", "smod")
-METHODS = ("total", "urban", "joint", "two_reach")
+METHODS = ("total", "urban", "joint", "two_reach", "fringe")
 
 
 # --------------------------------------------------------------------------- #
@@ -210,8 +215,21 @@ def histogram(index, bins_index, t, people, edges):
     return flat.reshape(bins_index, n_t)
 
 
-def country_histograms(iso2, raster, plants, settings, keep_uids, localities):
-    """One country's histograms, summary, the cells of the plants in ``keep_uids`` and its localities."""
+def urban_distance_km(cells, urban, points):
+    """Distance (km) from each of ``points`` to the nearest urban cell centre; inf without urban cells."""
+    if not urban.any():
+        return np.full(len(points), np.inf)
+    return cKDTree(cells[urban]).query(points)[0] / 1000.0
+
+
+def country_histograms(iso2, raster, plants, settings, keep_uids, localities, urban_share):
+    """One country's histograms, summary, the cells of the plants in ``keep_uids`` and its localities.
+
+    With JMP's ``urban_share`` (NaN: no split) also, per ranking, the rural cells (rank >= urban share) by
+    fringe distance and threshold: fringe distance = the smaller of the distance to the nearest urban cell
+    and to the cell's own plant, so a rural cell next to the town, on any side of it, or next to a village
+    plant counts as near.
+    """
     lon, lat, people = aggregate_cells(raster, settings["aggregate_cells"])
     area = block_area_km2(raster, settings["aggregate_cells"], lat)
     density = people / area
@@ -224,14 +242,28 @@ def country_histograms(iso2, raster, plants, settings, keep_uids, localities):
         class_index[smod == code] = i
     cells = sphere_xyz(lon, lat)
     tree = cKDTree(sphere_xyz(plants["lon"], plants["lat"]))
+    split = bool(np.isfinite(urban_share))
+    fringe_edges = settings["fringe_edges"]
+    n_g = len(fringe_edges) + 1
+    urban_of = {name: q[name] < (urban_share if split else 1.0) for name in RANKINGS}
+    # distance of every cell to the urban fabric (0 for the urban cells themselves)
+    to_urban = {}
+    for name in RANKINGS:
+        d = np.zeros(len(people))
+        rural = ~urban_of[name]
+        if split and rural.any():
+            d[rural] = urban_distance_km(cells, urban_of[name], cells[rural])
+        to_urban[name] = d
     summary = {
         "iso2": iso2,
+        "urban_share": float(urban_share),
+        **{f"urban_people_{name}": float(people[urban_of[name]].sum()) for name in RANKINGS},
         "total_people": float(people.sum()),
         "n_cells": int(len(people)),
         "settled_km2": float(area.sum()),
         **{f"people_smod_{code}": float(people[smod == code].sum()) for code in [*settings["smod_classes"], 0]},
     }
-    hist = {"density": [], "smod": [], "smod_class": []}
+    hist = {"density": [], "smod": [], "smod_class": [], "fringe_density": [], "fringe_smod": []}
     uids = plants["SITE_UID"].to_numpy()
     keep = np.isin(uids, keep_uids)
     kept, keep_cells = {}, None
@@ -244,6 +276,10 @@ def country_histograms(iso2, raster, plants, settings, keep_uids, localities):
             "q_smod": q["smod"][nearest_cell],
             "smod": smod_at(settings["smod_path"], localities["lon"], localities["lat"], settings["smod_strip_rows"]),
         }
+        for name in RANKINGS:  # 0 where the locality's cell is urban
+            point_rows[f"f_{name}"] = np.where(
+                urban_of[name][nearest_cell], 0.0, urban_distance_km(cells, urban_of[name], point_xyz) if split else 0.0
+            )
     for measure in settings["size_measures"]:
         size = plants[f"size_{measure}"].to_numpy(dtype=float)
         winner, dist = weighted_nearest(tree, cells, size, settings["candidate_plants"])
@@ -251,6 +287,11 @@ def country_histograms(iso2, raster, plants, settings, keep_uids, localities):
         hist["density"].append(histogram(q_bin["density"], n_q, t, people, edges))
         hist["smod"].append(histogram(q_bin["smod"], n_q, t, people, edges))
         hist["smod_class"].append(histogram(class_index, len(settings["smod_classes"]) + 1, t, people, edges))
+        for name in RANKINGS:
+            rural = ~urban_of[name]
+            fringe = np.minimum(to_urban[name][rural], dist[rural] / 1000.0)
+            g_bin = np.searchsorted(fringe_edges, fringe, side="right")
+            hist[f"fringe_{name}"].append(histogram(g_bin, n_g, t[rural], people[rural], edges))
         if keep.any():
             if keep_cells is None:  # the cells the kept plants win under the first measure
                 keep_cells = np.flatnonzero(keep[winner] & np.isfinite(t))
@@ -259,14 +300,17 @@ def country_histograms(iso2, raster, plants, settings, keep_uids, localities):
                     "q_density": q["density"][keep_cells],
                     "q_smod": q["smod"][keep_cells],
                     "smod": smod[keep_cells],
+                    **{f"f_{name}": to_urban[name][keep_cells] for name in RANKINGS},
                 }
             kept[f"t_{measure}"] = t[keep_cells]
+            kept[f"d_{measure}"] = dist[keep_cells] / 1000.0
             kept[f"uid_{measure}"] = uids[winner[keep_cells]]
         if point_rows is not None:
             p_winner, p_dist = weighted_nearest(tree, point_xyz, size, settings["candidate_plants"])
             point_rows[f"t_{measure}"] = thresholds(
                 p_dist, size, p_winner, settings["radius_exponent"], settings["max_buffer"]
             )
+            point_rows[f"d_{measure}"] = p_dist / 1000.0
     out_hist = {name: np.stack(values).astype(np.float32) for name, values in hist.items()}
     # people-weighted density (people per km2) of every rank bin: lets a later fit try a reach that grows
     # or shrinks with density instead of a step at the urban cut
@@ -303,7 +347,12 @@ def compute_histograms(cfg):
         "smod_path": smod_path(cfg),
         "smod_classes": [int(c) for c in cfg["smod_classes"]],
         "smod_strip_rows": int(cfg["smod_strip_rows"]),
+        "fringe_edges": np.asarray(cfg["fringe_edges_km"], dtype=float),
     }
+    jmp = read_jmp_urban_rural(
+        cfg["paths"]["jmp"], cfg["jmp_series"], int(cfg["year"]), int(cfg["reference_max_year_gap"])
+    )
+    urban_share = jmp[jmp["has_split"]].set_index("iso3")["urban_share"]
 
     units, matches, status = build_references(cfg, load_config(script_name="sweep_validation"), plant_points(plants))
     keep_uids = matches["SITE_UID"].unique()
@@ -347,6 +396,9 @@ def compute_histograms(cfg):
                 settings,
                 keep_uids,
                 localities[iso] if iso in localities else None,
+                float(urban_share[alpha_2_to_3[iso]])
+                if iso in alpha_2_to_3 and alpha_2_to_3[iso] in urban_share.index
+                else np.nan,
             ): iso
             for iso in by_size
         }
@@ -378,6 +430,8 @@ def compute_histograms(cfg):
             },
             density_by_rank=np.stack([hists[iso]["density_by_rank"] for iso in order]),
             rankings=np.array(RANKINGS),
+            fringe_edges_km=settings["fringe_edges"],
+            **{f"h_fringe_{name}": np.stack([hists[iso][f"fringe_{name}"] for iso in order]) for name in RANKINGS},
         )
     if cells:
         with atomic_output(os.path.join(out_dir, PLANT_CELLS)) as tmp:
@@ -439,32 +493,23 @@ def read_jmp_urban_rural(path, series, year, max_gap):
 
 
 def load_histograms(path, measure):
-    """{iso2: {ranking or 'smod_class': (bins, thresholds) people}} of one size measure, and the edges."""
+    """{iso2: {name: people by (bin, threshold bin)}} of one size measure, and the bin edges.
+
+    Names: the rankings ('density', 'smod': rank percentile bins), 'smod_class', and 'fringe_<ranking>'
+    (the rural cells of that ranking by fringe distance bin).
+    """
     z = np.load(path)
     m = list(z["size_measures"]).index(measure)
-    out = {}
-    for i, iso in enumerate(z["iso2"]):
-        out[str(iso)] = {name: z[f"h_{name}"][i, m].astype(float) for name in (*RANKINGS, "smod_class")}
+    names = (*RANKINGS, "smod_class", *[f"fringe_{name}" for name in RANKINGS])
+    out = {str(iso): {name: z[f"h_{name}"][i, m].astype(float) for name in names} for i, iso in enumerate(z["iso2"])}
     meta = {
         "edges": z["threshold_edges_km"],
+        "fringe_edges": z["fringe_edges_km"],
         "rank_bins": int(z["rank_bins"]),
         "smod_classes": [int(c) for c in z["smod_classes"]],
         "radius_exponent": float(z["radius_exponent"]),
     }
     return out, meta
-
-
-def split_urban(hist, urban_share):
-    """People by threshold bin of the urban cells (the first ``urban_share`` of the rank) and the rural ones."""
-    n_q = hist.shape[0]
-    cut = float(np.clip(urban_share, 0.0, 1.0)) * n_q
-    full = int(math.floor(cut))
-    weight = np.zeros(n_q)
-    weight[:full] = 1.0
-    if full < n_q:
-        weight[full] = cut - full
-    urban = (hist * weight[:, None]).sum(axis=0)
-    return urban, hist.sum(axis=0) - urban
 
 
 def served_at(edges, h, r10k):
@@ -473,28 +518,51 @@ def served_at(edges, h, r10k):
     return np.interp(np.log(np.asarray(r10k, dtype=float)), np.log(edges), cum)
 
 
-def needed_r10k(edges, h, people, target, grid):
-    """r10k at which the served share of ``people`` reaches ``target`` (first crossing on ``grid``) and where."""
+def served_rural(edges, fringe_edges, h_fringe, r10k, fringe_km):
+    """Rural people within threshold ``r10k`` and fringe distance ``fringe_km`` (inf: any distance).
+
+    Log-linear in the fringe distance between bin edges, linear from 0 below the first edge; a finite
+    ``fringe_km`` beyond the last edge counts up to the last edge.
+    """
+    per_bin = np.array([served_at(edges, row, r10k) for row in h_fringe])
+    if not np.isfinite(fringe_km):
+        return float(per_bin.sum())
+    cum = np.cumsum(per_bin)[: len(fringe_edges)]  # people with fringe distance < fringe_edges[j]
+    if fringe_km <= fringe_edges[0]:
+        return float(cum[0] * fringe_km / fringe_edges[0])
+    return float(np.interp(np.log(fringe_km), np.log(fringe_edges), cum))
+
+
+def needed_value(values, served, people, target):
+    """The value (on the grid ``values``) at which served / people first reaches ``target``, and where."""
     if people <= 0:
         return np.nan, "no people"
-    share = served_at(edges, h, grid) / people
+    share = served / people
     if target <= share[0]:
-        return float(grid[0]), "below grid"
-    if target >= share[-1]:
-        return float(grid[-1]), "above grid"
+        return float(values[0]), "below grid"
+    if target > share[-1]:
+        return float(values[-1]), "above grid"
     j = int(np.argmax(share >= target))
+    if j == 0:
+        return float(values[0]), "below grid"
     s0, s1 = share[j - 1], share[j]
     w = 0.0 if s1 == s0 else (target - s0) / (s1 - s0)
-    return float(np.exp(np.log(grid[j - 1]) + w * (np.log(grid[j]) - np.log(grid[j - 1])))), "ok"
+    return float(np.exp(np.log(values[j - 1]) + w * (np.log(values[j]) - np.log(values[j - 1])))), "ok"
 
 
-def country_table(hists, meta, ranking, countries, jmp, measure, limits, grid):
-    """Per country: people, urban and rural curves (ranking), JMP shares, national scale k and needed radii.
+def needed_r10k(edges, h, people, target, grid):
+    """r10k at which the served share of ``people`` reaches ``target`` (first crossing on ``grid``) and where."""
+    return needed_value(grid, served_at(edges, h, grid), people, target)
 
-    Radii are r10k, i.e. the threshold radius divided by k ** e (k = JMP total x people / sum of sizes,
-    within ``limits``).
+
+def country_table(hists, meta, ranking, countries, jmp, measure, limits, grid, fringe_grid):
+    """Per country: people, urban and rural curves (ranking), JMP shares, national scale k and needed values.
+
+    Urban cells are those the histogram job counted as urban (rank < JMP's urban share); countries without
+    JMP's split are all urban. Radii are r10k, i.e. the threshold radius divided by k ** e (k = JMP total x
+    people / sum of sizes, within ``limits``); the fringe width is in km.
     """
-    e, edges = meta["radius_exponent"], meta["edges"]
+    e, edges, fringe_edges = meta["radius_exponent"], meta["edges"], meta["fringe_edges"]
     info = countries.set_index("iso2")
     ref = jmp.set_index("iso3")
     rows = []
@@ -503,11 +571,14 @@ def country_table(hists, meta, ranking, countries, jmp, measure, limits, grid):
         if iso3 not in ref.index:
             continue
         r = ref.loc[iso3]
-        hist = h[ranking]
-        people = float(hist.sum())
         split = bool(r["has_split"])
-        u_share = float(r["urban_share"]) if split else np.nan
-        h_u, h_r = split_urban(hist, u_share) if split else (hist.sum(axis=0), np.zeros(hist.shape[1]))
+        if split and not math.isclose(float(info.loc[iso2, "urban_share"]), float(r["urban_share"]), abs_tol=1e-9):
+            raise ValueError(f"{iso2}: urban share of the histograms differs from JMP's; rerun histograms")
+        h_total = h[ranking].sum(axis=0)
+        h_fringe = h[f"fringe_{ranking}"]
+        h_r = h_fringe.sum(axis=0)
+        h_u = h_total - h_r
+        people = float(h_total.sum())
         k = float(np.clip(r["total"] * people / info.loc[iso2, f"sum_size_{measure}"], limits["min"], limits["max"]))
         factor = k**e
         row = {
@@ -521,32 +592,34 @@ def country_table(hists, meta, ranking, countries, jmp, measure, limits, grid):
             "C_total": float(r["total"]),
             "C_urban": float(r["urban"]) if split else float(r["total"]),
             "C_rural": float(r["rural"]) if split else float(r["total"]),
-            "urban_share": u_share,
+            "urban_share": float(r["urban_share"]) if split else np.nan,
             "has_split": split,
             "k": k,
             "factor": factor,
-            "h_total": hist.sum(axis=0),
+            "h_total": h_total,
             "h_urban": h_u,
             "h_rural": h_r,
+            "h_fringe": h_fringe,
         }
-        need = {
-            "total": needed_r10k(edges, row["h_total"], people, row["C_total"], grid),
-            "urban": needed_r10k(edges, h_u, row["people_urban"], row["C_urban"], grid)
-            if split
-            else needed_r10k(edges, row["h_total"], people, row["C_total"], grid),
-            "rural": needed_r10k(edges, h_r, row["people_rural"], row["C_rural"], grid)
-            if split
-            else needed_r10k(edges, row["h_total"], people, row["C_total"], grid),
-        }
+        need = {"total": needed_r10k(edges, h_total, people, row["C_total"], grid)}
+        if split:
+            need["urban"] = needed_r10k(edges, h_u, row["people_urban"], row["C_urban"], grid)
+            need["rural"] = needed_r10k(edges, h_r, row["people_rural"], row["C_rural"], grid)
+        else:
+            need["urban"] = need["rural"] = need["total"]
         su, sr = served_at(edges, h_u, grid), served_at(edges, h_r, grid)
         loss = (su - row["C_urban"] * row["people_urban"]) ** 2 + (sr - row["C_rural"] * row["people_rural"]) ** 2
-        need["joint"] = (
-            float(grid[int(np.argmin(loss))]),
-            "ok" if 0 < int(np.argmin(loss)) < len(grid) - 1 else "edge",
-        )
+        best = int(np.argmin(loss))
+        need["joint"] = (float(grid[best]), "ok" if 0 < best < len(grid) - 1 else "edge")
         for name, (value, where) in need.items():
             row[f"needed_{name}"] = value / factor
             row[f"inside_{name}"] = where == "ok"
+        # fringe width that serves JMP's rural people within the urban reach
+        reach = need["urban"][0]
+        served = np.array([served_rural(edges, fringe_edges, h_fringe, reach, g) for g in fringe_grid])
+        value, where = needed_value(fringe_grid, served, row["people_rural"], row["C_rural"]) if split else (np.nan, "")
+        row["needed_fringe"] = value
+        row["inside_fringe"] = where == "ok" and row["inside_urban"]
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -559,11 +632,14 @@ METHOD_PARTS = {  # per method: (needed radius column, connected share predictor
     "urban": (("urban", "C_urban"), ("urban", "C_urban")),
     "joint": (("joint", "C_total"), ("joint", "C_total")),
     "two_reach": (("urban", "C_urban"), ("rural", "C_rural")),
+    # one reach from the urban share; rural cells served within it only near the urban fabric or their plant
+    "fringe": (("urban", "C_urban"), ("urban", "C_urban")),
 }
+FRINGE_METHODS = ("fringe",)
 
 
 def fit_reach(t, needed, predictor, cap, train):
-    """(a, b, c) of log r10k = a + b logit(C) + c log(A) on the ``train`` countries whose radius is inside the grid."""
+    """(a, b, c) of log value = a + b logit(C) + c log(A) on the ``train`` countries whose value is inside the grid."""
     ok = train & t[f"inside_{needed}"].to_numpy()
     x = [logit(t.loc[ok, predictor]), np.log(t.loc[ok, "settled"])]
     return fit_linear(x, np.log(np.minimum(t.loc[ok, f"needed_{needed}"], cap)))
@@ -575,38 +651,54 @@ def predict_reach(t, coefficients, predictor, cap):
     return np.minimum(np.exp(a + b * logit(share) + c * np.log(settled)), cap)
 
 
-def served_shares(t, edges, r_urban, r_rural):
-    """Urban, rural and total served shares of every country at the given r10k (times its k ** e)."""
+def served_shares(t, meta, r_urban, r_rural, fringe_km):
+    """Urban, rural and total served shares of every country at the given r10k (times its k ** e) and fringe width."""
+    edges, fringe_edges = meta["edges"], meta["fringe_edges"]
     su = np.array([served_at(edges, h, r * f) for h, r, f in zip(t["h_urban"], r_urban, t["factor"])])
-    sr = np.array([served_at(edges, h, r * f) for h, r, f in zip(t["h_rural"], r_rural, t["factor"])])
+    sr = np.array(
+        [
+            served_rural(edges, fringe_edges, h, r * f, g)
+            for h, r, f, g in zip(t["h_fringe"], r_rural, t["factor"], fringe_km)
+        ]
+    )
     pu, pr = t["people_urban"].to_numpy(), t["people_rural"].to_numpy()
     with np.errstate(invalid="ignore", divide="ignore"):
         return su / pu, np.where(pr > 0, sr / pr, np.nan), (su + sr) / (pu + pr)
 
 
-def fit_methods(t, edges, methods, cap):
+def fit_methods(t, meta, methods, cap, fringe_cap):
     """Per method: coefficients on all countries and the served shares with each SDG region left out."""
     out, regions = {}, t["region"].to_numpy()
+    all_rows = np.ones(len(t), dtype=bool)
+    split = t["has_split"].to_numpy()
     for method in methods:
         (need_u, pred_u), (need_r, pred_r) = METHOD_PARTS[method]
-        all_rows = np.ones(len(t), dtype=bool)
         coef_u = fit_reach(t, need_u, pred_u, cap, all_rows)
         coef_r = fit_reach(t, need_r, pred_r, cap, all_rows)
-        r_u, r_r = np.zeros(len(t)), np.zeros(len(t))
+        fringe = method in FRINGE_METHODS
+        coef_g = fit_reach(t, "fringe", "C_rural", fringe_cap, all_rows) if fringe else (np.nan,) * 3
+        r_u, r_r, g = np.zeros(len(t)), np.zeros(len(t)), np.full(len(t), np.inf)
         for region in np.unique(regions):
             test = regions == region
-            cu = fit_reach(t, need_u, pred_u, cap, ~test)
-            cr = fit_reach(t, need_r, pred_r, cap, ~test)
-            r_u[test] = predict_reach(t[test], cu, pred_u, cap)
-            r_r[test] = predict_reach(t[test], cr, pred_r, cap)
-        su, sr, st = served_shares(t, edges, r_u, r_r)
+            r_u[test] = predict_reach(t[test], fit_reach(t, need_u, pred_u, cap, ~test), pred_u, cap)
+            r_r[test] = predict_reach(t[test], fit_reach(t, need_r, pred_r, cap, ~test), pred_r, cap)
+            if fringe:
+                cg = fit_reach(t, "fringe", "C_rural", fringe_cap, ~test)
+                g[test & split] = predict_reach(t[test & split], cg, "C_rural", fringe_cap)
+        g_all = np.full(len(t), np.inf)
+        if fringe:
+            g_all[split] = predict_reach(t[split], coef_g, "C_rural", fringe_cap)
+        su, sr, st = served_shares(t, meta, r_u, r_r, g)
         out[method] = {
             "coef_urban": coef_u,
             "coef_rural": coef_r,
+            "coef_fringe": coef_g,
             "r10k_urban_left_out": r_u,
             "r10k_rural_left_out": r_r,
+            "fringe_km_left_out": g,
             "r10k_urban": predict_reach(t, coef_u, pred_u, cap),
             "r10k_rural": predict_reach(t, coef_r, pred_r, cap),
+            "fringe_km": g_all,
             "served_urban": su,
             "served_rural": sr,
             "served_total": st,
@@ -639,8 +731,10 @@ def error_rows(t, fits, ranking, checks):
             "total_bias_pp": float(np.mean(et)),
             "total_people_weighted_pp": float(np.sum(np.abs(et) * wt) / wt.sum()),
             "urban_part_mean_abs_pp": float(np.mean(np.abs(urban_part(f, t)[rural] - jmp_urban_part(t)[rural])) * 100),
+            "fringe_km_median": float(np.median(f["fringe_km_left_out"][split])),
             **{f"coef_urban_{n}": v for n, v in zip("abc", f["coef_urban"])},
             **{f"coef_rural_{n}": v for n, v in zip("abc", f["coef_rural"])},
+            **{f"coef_fringe_{n}": v for n, v in zip("abc", f["coef_fringe"])},
         }
         for source in checks:
             value = t[f"check_{source}"].to_numpy(dtype=float)
@@ -669,6 +763,12 @@ def jmp_urban_part(t):
 # --------------------------------------------------------------------------- #
 # Fit: plants in real catchments and census localities                        #
 # --------------------------------------------------------------------------- #
+def served_flag(urban, t_cell, near_km, reach_urban, reach_rural, fringe_km):
+    """Served cells or points: urban ones within the urban reach, rural ones within the rural reach and fringe width."""
+    rural_ok = (t_cell <= reach_rural) & (near_km <= fringe_km)
+    return np.where(urban, t_cell <= reach_urban, rural_ok)
+
+
 def plant_rows(cells, units, matches, plants, t, fits, ranking, measure, samples, seed):
     """Class-balanced error per method and reference on the real catchments, and the paired bootstrap."""
     from .plant_check import bootstrap_errors
@@ -677,18 +777,26 @@ def plant_rows(cells, units, matches, plants, t, fits, ranking, measure, samples
     site_iso = plants.set_index("SITE_UID")["iso2"]
     uid = cells[f"uid_{measure}"]
     iso = site_iso.reindex(uid).to_numpy()
-    q = cells[f"q_{ranking}"]
+    share = info["urban_share"].fillna(1.0)  # no split: every cell is urban (the total)
+    urban = cells[f"q_{ranking}"] < share.reindex(iso).to_numpy()
+    near = np.minimum(cells[f"f_{ranking}"], cells[f"d_{measure}"])
     thr = cells[f"t_{measure}"]
     rows, preds = [], []
     methods = list(fits)
     for conf, method in enumerate(methods):
         f = fits[method]
-        r_u = pd.Series(f["r10k_urban"] * t["factor"].to_numpy(), index=t["iso2"])
-        r_r = pd.Series(f["r10k_rural"] * t["factor"].to_numpy(), index=t["iso2"])
-        share = info["urban_share"].fillna(1.0)  # no split: every cell takes the urban reach (= total)
-        urban = q < share.reindex(iso).to_numpy()
-        reach = np.where(urban, r_u.reindex(iso).to_numpy(), r_r.reindex(iso).to_numpy())
-        served = thr <= reach
+
+        def by_cell(values):
+            return pd.Series(values, index=t["iso2"]).reindex(iso).to_numpy()
+
+        served = served_flag(
+            urban,
+            thr,
+            near,
+            by_cell(f["r10k_urban"] * t["factor"].to_numpy()),
+            by_cell(f["r10k_rural"] * t["factor"].to_numpy()),
+            by_cell(f["fringe_km"]),
+        )
         per_plant = pd.Series(cells["people"][served], index=uid[served]).groupby(level=0).sum()
         for name, u in units.groupby("reference"):
             m = matches[matches["reference"] == name]
@@ -745,16 +853,23 @@ def district_rows(loc, t, fits, ranking, measure, urban_min_people):
         iso2 = l["iso2"].iloc[0]
         if iso2 not in set(t["iso2"]):
             continue
-        c = t.set_index("iso2").loc[iso2]
+        i = int(np.flatnonzero(t["iso2"].to_numpy() == iso2)[0])
+        c = t.iloc[i]
         share = c["urban_share"] if c["has_split"] else 1.0
         urban_cell = l[f"q_{ranking}"].to_numpy() < share
+        near = np.minimum(l[f"f_{ranking}"].to_numpy(), l[f"d_{measure}"].to_numpy())
         town = l["people"].to_numpy() >= urban_min_people
         drained = (l["drainage"] / l["dwellings"]).clip(upper=1).to_numpy()
         people = l["people"].to_numpy(dtype=float)
         for method, f in fits.items():
-            i = int(np.flatnonzero(t["iso2"].to_numpy() == iso2)[0])
-            reach = np.where(urban_cell, f["r10k_urban"][i], f["r10k_rural"][i]) * c["factor"]
-            served = l[f"t_{measure}"].to_numpy() <= reach
+            served = served_flag(
+                urban_cell,
+                l[f"t_{measure}"].to_numpy(),
+                near,
+                f["r10k_urban"][i] * c["factor"],
+                f["r10k_rural"][i] * c["factor"],
+                f["fringe_km"][i],
+            )
             for label, mask in (("urban localities", town), ("rural localities", ~town), ("all", np.ones_like(town))):
                 w = people[mask]
                 rows.append(
@@ -788,6 +903,9 @@ def run_fit(cfg, results_dir):
     grid = np.geomspace(
         float(cfg["fit_grid_km"]["start"]), float(cfg["fit_grid_km"]["stop"]), int(cfg["fit_grid_km"]["count"])
     )
+    fringe_grid = np.geomspace(
+        float(cfg["fringe_grid_km"]["start"]), float(cfg["fringe_grid_km"]["stop"]), int(cfg["fringe_grid_km"]["count"])
+    )
     limits = cfg["size_scale_limits"]
     voronoi = load_config(script_name="create_voronoi")
     released = voronoi["radius_calibration"][cfg["released_size_measure"]]["by_connection"]
@@ -795,15 +913,15 @@ def run_fit(cfg, results_dir):
     cells_path = os.path.join(results_dir, PLANT_CELLS)
     loc_path = os.path.join(results_dir, "ur_localities.csv.gz")
     for ranking in cfg["fit_rankings"]:
-        t = country_table(hists, meta, ranking, countries, jmp, measure, limits, grid)
+        t = country_table(hists, meta, ranking, countries, jmp, measure, limits, grid, fringe_grid)
         for source in cfg["check_references"]:
             t[f"check_{source}"] = refs[f"{source}_share"].reindex(t["iso3"]).to_numpy(dtype=float)
-        fits = fit_methods(t, meta["edges"], cfg["fit_methods"], float(cfg["cap_km"]))
+        fits = fit_methods(t, meta, cfg["fit_methods"], float(cfg["cap_km"]), float(cfg["fringe_cap_km"]))
         # the released rule (fitted on all countries with the total, the shares here are in sample)
         rel = predict_reach(
             t, (released["intercept"], released["slope"], released["spread_slope"]), "C_total", released["max_km"]
         )
-        su, sr, st = served_shares(t, meta["edges"], rel, rel)
+        su, sr, st = served_shares(t, meta, rel, rel, np.full(len(t), np.inf))
         released_rows.append(
             t[["iso2", "iso3", "region", "people", "has_split", "urban_share", "C_total", "C_urban", "C_rural", "k"]].assign(
                 ranking=ranking, r10k=rel, served_urban=su, served_rural=sr, served_total=st,

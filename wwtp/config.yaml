@@ -2355,6 +2355,10 @@ urban_rural:
   rank_bins: 100              # percentiles of the people, from the most urban cell down
   # Threshold bins (km of r10k): geometric; served shares are interpolated in log r within a bin (~5 %)
   threshold_edges_km: {start: 0.001, stop: 1000.0, count: 241}
+  # Rural cells (rank >= JMP's urban share) by fringe distance (km): the smaller of the distance to the
+  # nearest urban cell and to the cell's own plant. Bin edges; the last bin is open (neighbouring 1 km cells
+  # lie 0.5-0.9 km apart, by latitude)
+  fringe_edges_km: [0.5, 1.05, 1.5, 2.05, 2.55, 3.05, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0, 30.0, 50.0]
   plant_reference_kinds: null
   plant_reference_polygons: null
   polygon_match_distance_m: null
@@ -2366,9 +2370,13 @@ urban_rural:
   fit_rankings: ['density', 'smod']
   # total: the released calibration (served share = JMP total); urban: urban served share = JMP urban;
   # joint: one r10k, least squares of urban and rural served people; two_reach: urban cells and rural
-  # cells each with their own r10k (logit of JMP urban and rural share)
-  fit_methods: ['total', 'urban', 'joint', 'two_reach']
+  # cells each with their own r10k (logit of JMP urban and rural share); fringe: one r10k from the urban
+  # share, rural cells inside the circle served only within the fringe width of the urban fabric or of
+  # their own plant (width from JMP's rural share): a town plant serves the peri-urban ring on every side
+  fit_methods: ['total', 'urban', 'joint', 'two_reach', 'fringe']
   fit_grid_km: {start: 0.01, stop: 200.0, count: 500}   # threshold radii searched for the needed r10k
+  fringe_grid_km: {start: 0.1, stop: 50.0, count: 300}  # fringe widths searched (up to the last fringe edge)
+  fringe_cap_km: 50.0         # largest predicted fringe width
   size_scale_limits: {min: 0.1, max: 10}   # create_voronoi.size_scale, the released limits
   cap_km: 8.0                 # the released cap of r10k
   # JMP household file, sheet 'san' (percent): safely managed via sewer, total / urban / rural, and the

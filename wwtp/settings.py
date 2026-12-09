@@ -1236,7 +1236,7 @@ class JmpSeries(Strict):
     urban_share: str
 
 
-UrbanRuralMethod = Literal["total", "urban", "joint", "two_reach"]
+UrbanRuralMethod = Literal["total", "urban", "joint", "two_reach", "fringe"]
 
 
 class UrbanRural(Section):
@@ -1259,6 +1259,7 @@ class UrbanRural(Section):
     smod_strip_rows: PositiveInt
     rank_bins: Annotated[int, Field(ge=2)]
     threshold_edges_km: RadiusGrid
+    fringe_edges_km: list[PositiveFloat] = Field(min_length=2)
     plant_reference_kinds: list[Literal["us_sewersheds", "gb_catchments", "nl_cbs"]]
     plant_reference_polygons: dict[str, PolygonReference]
     polygon_match_distance_m: PositiveFloat
@@ -1268,6 +1269,8 @@ class UrbanRural(Section):
     fit_rankings: list[Literal["density", "smod"]] = Field(min_length=1)
     fit_methods: list[UrbanRuralMethod] = Field(min_length=1)
     fit_grid_km: RadiusGrid
+    fringe_grid_km: RadiusGrid
+    fringe_cap_km: PositiveFloat
     size_scale_limits: SizeScaleLimits
     cap_km: PositiveFloat
     jmp_series: JmpSeries
@@ -1284,6 +1287,10 @@ class UrbanRural(Section):
             raise ValueError(f"fit_size_measure {self.fit_size_measure!r} is not one of size_measures")
         if "total" not in self.fit_methods:
             raise ValueError("fit_methods must include 'total' (the released calibration, the baseline)")
+        if any(b <= a for a, b in zip(self.fringe_edges_km, self.fringe_edges_km[1:])):
+            raise ValueError("fringe_edges_km must increase")
+        if self.fringe_grid_km.stop > self.fringe_edges_km[-1]:
+            raise ValueError("fringe_grid_km.stop must not lie beyond the last of fringe_edges_km")
         return self
 
 

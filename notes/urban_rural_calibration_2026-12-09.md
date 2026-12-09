@@ -33,7 +33,9 @@ LBY, LBN, MYS, KWT, QAT): they keep the total.
   distance / sqrt(size), served inside `min(r10k (k S / 10,000) ** 0.3, 50 km)`. A cell is served exactly when
   `r10k k ** 0.3 >= t`, `t = distance / (S / 10,000) ** 0.3` (its threshold). The cluster job stores the people
   per (urban rank percentile, threshold bin), so every rule, scale k and urban cut is computed afterwards
-  without the cells.
+  without the cells; and for the rural cells (below JMP's urban share) the people per (fringe distance bin,
+  threshold bin), fringe distance = the smaller of the distance to the nearest urban cell and to the
+  cell's own plant (edges 0.5 ... 50 km).
 - **Urban cells, harmonised with the national definition.** National urban definitions differ (India's
   urban share is 36 % nationally, far more by GHSL), so JMP's urban share is not applied to GHSL's urban
   class. Instead the cells are ranked from the most urban down and the first `U` (JMP's urban share) of the
@@ -45,6 +47,18 @@ LBY, LBN, MYS, KWT, QAT): they keep the total.
   - `urban`: urban served share = JMP urban, C = urban (one reach);
   - `joint`: one reach, least squares of urban and rural served people against JMP;
   - `two_reach`: urban cells and rural cells each with their own reach (C = urban, C = rural).
+  - `fringe` (added the same day, Eren: a town's plants also serve the rural land around the town core):
+    one reach from the urban share (C = urban); inside the circle a rural cell is served only within the
+    fringe width g of the urban fabric, or of its own plant (a village plant serves its village);
+    `log g = a + b logit(C rural) + c log(A)`, g from JMP's rural share. `two_reach` measures the rural reach
+    from the plant, so it serves the rural cells next to the plant (often at the town's edge, facing
+    open country) before the peri-urban ring on the town's far side; the fringe width measures from the
+    town, so it serves the ring on every side. The fringe stays inside the plant's circle (its network
+    reach): where only part of the town is served, the ring next to unserved quarters stays unserved.
+    In well-connected countries g comes out large (rural served widely), as the released rule.
+    Countries whose rural target cannot be reached even with every rural cell in the circles are listed
+    (`inside_fringe` false): their rural connected people live beyond the network reach (villages with
+    plants missing from our list, or long rural sewers).
 - **Checks** (all of them, before anything is chosen): errors of urban, rural and total served shares against
   JMP (left-out region, also people-weighted) and of the total against SDG 6.3.1, Eurostat, OECD; the plant
   error on the real catchments (US, GB, NL, IE, ES) with the paired bootstrap against `total`; Mexico's census
@@ -72,9 +86,11 @@ cluster: `snakemake urban_rural`.
 2. A method replaces `total` only if, leaving each region out, it lowers the mean of the people-weighted urban
    and rural errors, raises the total error against JMP and SDG 6.3.1 by at most 1 pp, and is not worse per
    plant (not worse in >= 95 % of the bootstrap samples).
-3. Between a one-reach method (`urban`, `joint`: only the rule's predictor and coefficients change) and
-   `two_reach` (service areas need an urban mask: circle of the rural reach, plus the urban reach inside
-   urban cells), `two_reach` only if it is clearly better (> 1 pp on the urban/rural error).
+3. Between a one-reach method (`urban`, `joint`: only the rule's predictor and coefficients change) and the
+   urban/rural geometry, the geometry only if it is clearly better (> 1 pp on the urban/rural error).
+   Between `fringe` and `two_reach`, `fringe` unless `two_reach` is clearly better: it is the physical one
+   (the plant check and Mexico's rural localities tell). In create_voronoi `fringe` is the circle as now,
+   intersected with (urban cells buffered by g, plus the plant buffered by g).
 4. Ranking: the one whose urban cells agree better with INEGI's urban localities and fit better.
 
 ## Found on the way

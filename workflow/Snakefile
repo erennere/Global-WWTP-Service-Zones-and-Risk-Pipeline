@@ -1001,10 +1001,11 @@ rule connection_radius:
 UR = wf.config("urban_rural")["paths"]
 UR_HISTOGRAM_SETTINGS = ("year", "aggregate_cells", "candidate_plants", "size_measures", "radius_exponent",
                          "max_buffer", "footprint_to_people", "reported_size_columns", "reported_size_skip",
-                         "smod_classes", "rank_bins", "threshold_edges_km", "plant_reference_kinds",
-                         "plant_reference_polygons", "polygon_match_distance_m", "district_references")
+                         "smod_classes", "rank_bins", "threshold_edges_km", "fringe_edges_km", "jmp_series",
+                         "reference_max_year_gap", "plant_reference_kinds", "plant_reference_polygons",
+                         "polygon_match_distance_m", "district_references")
 UR_FIT_SETTINGS = ("fit_size_measure", "released_size_measure", "fit_rankings", "fit_methods", "fit_grid_km",
-                   "size_scale_limits", "cap_km", "jmp_series", "reference_max_year_gap", "check_references",
+                   "fringe_grid_km", "fringe_cap_km", "size_scale_limits", "cap_km", "jmp_series", "reference_max_year_gap", "check_references",
                    "urban_locality_min_people", "plant_bootstrap_samples", "plant_bootstrap_seed")
 rule urban_rural_fetch:
     """GHS-SMOD (Degree of Urbanisation, 1 km), downloaded once (a local job: the login node has internet)."""
