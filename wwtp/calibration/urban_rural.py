@@ -24,7 +24,8 @@ Commands (``python -m wwtp.calibration.urban_rural <command>``; settings: sectio
 
     fetch       GHS-SMOD: the one zip in the folder ``smod_url`` (one GeoTIFF, 1 km Mollweide) -> paths.smod_dir
     histograms  per country with plants and a WorldPop raster of ``year``: people by rank percentile and
-                threshold bin, for both rankings and by SMOD class (ur_histograms.npz, ur_countries.csv); the
+                threshold bin, for both rankings and by SMOD class, and the density of every rank bin
+                (ur_histograms.npz, ur_countries.csv); the
                 cells of the plants in real catchments with plant_check's units (ur_plant_cells.npz,
                 ur_units.csv, ur_matches.csv); the census localities of ``district_references`` with their
                 thresholds (ur_localities.csv.gz); connection_radius' reference_table.csv; all in
@@ -267,6 +268,15 @@ def country_histograms(iso2, raster, plants, settings, keep_uids, localities):
                 p_dist, size, p_winner, settings["radius_exponent"], settings["max_buffer"]
             )
     out_hist = {name: np.stack(values).astype(np.float32) for name, values in hist.items()}
+    # people-weighted density (people per km2) of every rank bin: lets a later fit try a reach that grows
+    # or shrinks with density instead of a step at the urban cut
+    out_hist["density_by_rank"] = np.stack(
+        [
+            np.bincount(q_bin[name], weights=people * density, minlength=n_q)
+            / np.maximum(np.bincount(q_bin[name], weights=people, minlength=n_q), 1e-12)
+            for name in RANKINGS
+        ]
+    ).astype(np.float32)
     points = None if localities is None else localities.assign(**point_rows)
     return summary, out_hist, kept, points
 
@@ -366,6 +376,8 @@ def compute_histograms(cfg):
             **{
                 f"h_{name}": np.stack([hists[iso][name] for iso in order]) for name in ("density", "smod", "smod_class")
             },
+            density_by_rank=np.stack([hists[iso]["density_by_rank"] for iso in order]),
+            rankings=np.array(RANKINGS),
         )
     if cells:
         with atomic_output(os.path.join(out_dir, PLANT_CELLS)) as tmp:

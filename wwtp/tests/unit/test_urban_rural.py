@@ -154,6 +154,9 @@ def test_histograms_reproduce_the_stand_in_by_rank(tmp_path):
     assert summary["total_people"] == pytest.approx(people.sum())
     for name in ("density", "smod", "smod_class"):
         assert hist[name][0].sum() == pytest.approx(people.sum(), rel=1e-5)
+    # density falls along the density ranking
+    by_rank = hist["density_by_rank"][0]
+    assert np.all(np.diff(by_rank[by_rank > 0]) <= 1e-3)
     # served people of the urban part at r10k (densest 40 % of the people), straight from the cells
     size = plants["size_combined_25"].to_numpy()
     tree = cKDTree(cr.sphere_xyz(plants["lon"], plants["lat"]))
@@ -380,6 +383,7 @@ def test_histograms_command_writes_what_fit_reads(tmp_path, monkeypatch):
     ur.compute_histograms(cfg)
     z = np.load(out / ur.HISTOGRAMS)
     assert sorted(z["iso2"]) == ["MX", "NL"] and z["h_density"].shape == (2, 1, 20, 242)
+    assert z["density_by_rank"].shape == (2, 2, 20) and list(z["rankings"]) == ["density", "smod"]
     cells = np.load(out / ur.PLANT_CELLS)
     assert set(np.unique(cells["uid_combined_25"])) <= {0, 1}
     loc = pd.read_csv(out / "ur_localities.csv.gz")
