@@ -2314,9 +2314,82 @@ connection_radius:
     overture: null
     overture_s3_url: null
     pop_tif_dir: null
-    validation_dir: null
+    # explicit: inherited, it would be discharge_validation's '{data_dir}/validation_data/outfalls'
+    validation_dir: '{data_dir}/validation_data'
     sdg631: '{data_dir}/validation_data/sdg_631/who_2025_sdg631_domestic_wastewater_summary.xlsx'
     output_dir: '{data_dir}/calibration/connection_radius'
+
+# Urban and rural served shares (wwtp/calibration/urban_rural.py; Eren, 9 Dec 2026). The radius rule of
+# connection_radius matches each country's served share to JMP's total share connected to treatment. JMP
+# also gives the urban and the rural share; where few people are connected nearly all of them are urban,
+# so the total alone can serve the wrong people. `histograms` (cluster) splits the stand-in of
+# connection_radius into urban and rural cells: a country's cells ranked from the most urban down (by
+# density, or by GHS-SMOD class and then density), the first JMP urban share of its people urban. It
+# stores the people per rank and threshold (the r10k at which a cell is served), so `fit` (light, runs
+# anywhere) can test every rule: the released one, and the calibrations of fit_methods.
+urban_rural:
+  version: null
+  year: null                  # connection_radius.year: WorldPop 2022
+  aggregate_cells: null
+  candidate_plants: null
+  # Sizes of the released layer (combined_25_spread uses the sizes of combined_25); every measure here
+  # costs one nearest-plant pass per country
+  size_measures: ['combined_25']
+  radius_exponent: 0.3        # create_voronoi.radius_calibration.combined_25_spread.radius_exponent
+  max_buffer: null
+  max_workers: null
+  footprint_to_people: null
+  reported_size_columns: null
+  reported_size_skip: null
+  country_output_column: null
+  country_boundary_column: null
+  request_timeout_seconds: null
+  # GHS-SMOD R2023A, epoch 2020, 1 km World Mollweide (Degree of Urbanisation stage I, level 2 classes):
+  # the folder holding one zip with one GeoTIFF; downloaded once on the login node
+  smod_url: 'https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_SMOD_GLOBE_R2023A/GHS_SMOD_E2020_GLOBE_R2023A_54009_1000/V2-0/'
+  # Ranking 'smod': these classes from the most urban down (30 urban centre, 23 dense, 22 semi-dense,
+  # 21 suburban urban cluster, 13 rural cluster, 12 low, 11 very low density rural, 10 water); cells with
+  # another value (no data) last
+  smod_classes: [30, 23, 22, 21, 13, 12, 11, 10]
+  smod_strip_rows: 512        # GHS-SMOD rows read at once
+  rank_bins: 100              # percentiles of the people, from the most urban cell down
+  # Threshold bins (km of r10k): geometric; served shares are interpolated in log r within a bin (~5 %)
+  threshold_edges_km: {start: 0.001, stop: 1000.0, count: 241}
+  plant_reference_kinds: null
+  plant_reference_polygons: null
+  polygon_match_distance_m: null
+  district_references: null
+  # fit: the sizes of the histograms it reads, and the released rule (create_voronoi.radius_calibration)
+  # whose urban and rural served shares it reports
+  fit_size_measure: 'combined_25'
+  released_size_measure: 'combined_25_spread'
+  fit_rankings: ['density', 'smod']
+  # total: the released calibration (served share = JMP total); urban: urban served share = JMP urban;
+  # joint: one r10k, least squares of urban and rural served people; two_reach: urban cells and rural
+  # cells each with their own r10k (logit of JMP urban and rural share)
+  fit_methods: ['total', 'urban', 'joint', 'two_reach']
+  fit_grid_km: {start: 0.01, stop: 200.0, count: 500}   # threshold radii searched for the needed r10k
+  size_scale_limits: {min: 0.1, max: 10}   # create_voronoi.size_scale, the released limits
+  cap_km: 8.0                 # the released cap of r10k
+  # JMP household file, sheet 'san' (percent): safely managed via sewer, total / urban / rural, and the
+  # urban share of the people (national definitions)
+  jmp_series: {total: 'san_sew_sm_t', urban: 'san_sew_sm_u', rural: 'san_sew_sm_r', urban_share: 'prop_u'}
+  reference_max_year_gap: null
+  check_references: null
+  urban_locality_min_people: 2500   # census localities: INEGI counts a locality of 2,500 people or more as urban
+  plant_bootstrap_samples: null
+  plant_bootstrap_seed: null
+  paths:
+    data_dir: null
+    annotated_all_filepath: null
+    overture: null
+    overture_s3_url: null
+    pop_tif_dir: null
+    # explicit: inherited, it would be discharge_validation's '{data_dir}/validation_data/outfalls'
+    validation_dir: '{data_dir}/validation_data'
+    jmp: '{data_dir}/calibration/connection_radius/references/jmp_household.xlsx'
+    smod_dir: '{data_dir}/calibration/urban_rural/ghs_smod'
+    output_dir: '{data_dir}/calibration/urban_rural'
 
 # Figure 1 (figures/fig1/): HeiGIT vs reference plants per country / HydroBASINS
 # unit, and the served-population cartogram. Scripts read these through
@@ -2519,6 +2592,8 @@ workflow:
     # 12 size measures since 20 Nov (5 before): about 2.4 times the work of the run of 20 Nov
     connection_radius_curves: {threads: 16, mem_mb: 196608, runtime: 4320}
     connection_radius_plant_check: {threads: 16, mem_mb: 196608, runtime: 2880}
+    # one size measure: about a twelfth of connection_radius_curves' nearest-plant work
+    urban_rural_histograms: {threads: 16, mem_mb: 196608, runtime: 1440}
   paths:
     data_dir: null
     log_dir: '{data_dir}/workflow/logs'

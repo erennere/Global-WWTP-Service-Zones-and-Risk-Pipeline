@@ -1227,6 +1227,66 @@ class ConnectionRadius(Section):
     paths: Paths
 
 
+class JmpSeries(Strict):
+    """Columns of JMP's sheet 'san' (percent): safely managed via sewer, total, urban, rural; urban share of people."""
+
+    total: str
+    urban: str
+    rural: str
+    urban_share: str
+
+
+UrbanRuralMethod = Literal["total", "urban", "joint", "two_reach"]
+
+
+class UrbanRural(Section):
+    version: Version
+    year: Annotated[int, Field(ge=2000, le=2100)]
+    aggregate_cells: PositiveInt
+    candidate_plants: PositiveInt
+    size_measures: list[SizeMeasure] = Field(min_length=1)
+    radius_exponent: PositiveFloat
+    max_buffer: PositiveInt
+    max_workers: PositiveInt
+    footprint_to_people: FootprintToPeople
+    reported_size_columns: list[str]
+    reported_size_skip: dict[str, dict[str, list[int]]]
+    country_output_column: str
+    country_boundary_column: str
+    request_timeout_seconds: PositiveInt
+    smod_url: str
+    smod_classes: list[int] = Field(min_length=1)
+    smod_strip_rows: PositiveInt
+    rank_bins: Annotated[int, Field(ge=2)]
+    threshold_edges_km: RadiusGrid
+    plant_reference_kinds: list[Literal["us_sewersheds", "gb_catchments", "nl_cbs"]]
+    plant_reference_polygons: dict[str, PolygonReference]
+    polygon_match_distance_m: PositiveFloat
+    district_references: dict[str, DistrictReference]
+    fit_size_measure: SizeMeasure
+    released_size_measure: SizeMeasure
+    fit_rankings: list[Literal["density", "smod"]] = Field(min_length=1)
+    fit_methods: list[UrbanRuralMethod] = Field(min_length=1)
+    fit_grid_km: RadiusGrid
+    size_scale_limits: SizeScaleLimits
+    cap_km: PositiveFloat
+    jmp_series: JmpSeries
+    reference_max_year_gap: int = Field(ge=0)
+    check_references: list[CheckReference]
+    urban_locality_min_people: PositiveFloat
+    plant_bootstrap_samples: PositiveInt
+    plant_bootstrap_seed: int
+    paths: Paths
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        if self.fit_size_measure not in self.size_measures:
+            raise ValueError(f"fit_size_measure {self.fit_size_measure!r} is not one of size_measures")
+        if "total" not in self.fit_methods:
+            raise ValueError("fit_methods must include 'total' (the released calibration, the baseline)")
+        return self
+
+
 # --------------------------------------------------------------------------- #
 # Snakemake                                                                   #
 # --------------------------------------------------------------------------- #
@@ -1403,6 +1463,7 @@ SECTIONS: dict[str, type[Section]] = {
     "work_list": WorkList,
     "plants_v3": PlantsV3,
     "connection_radius": ConnectionRadius,
+    "urban_rural": UrbanRural,
     "figure1": Figure1,
     "calibration_figures": CalibrationFigures,
     "validation_figures": ValidationFigures,

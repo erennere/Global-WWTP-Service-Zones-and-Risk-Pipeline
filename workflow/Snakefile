@@ -78,6 +78,9 @@ A run does only the part it names; `snakemake` alone lists the targets and runs 
         connection_radius             only the calibration tables (wwtp/calibration/connection_radius.py)
     snakemake validation_figures    maps, plots and tables of the recommended sweep candidate's validation
                                 (data/figures/validation/validation_results.zip; after the sweep)
+    snakemake urban_rural       urban and rural served shares of the radius rule against JMP's urban and rural
+                                shares, and calibrations that use them (GHS-SMOD downloaded first, once):
+                                data/calibration/urban_rural/urban_rural_results.zip to send back, ur_fit_*.csv
     snakemake calibration_figures   Extended Data figures and LaTeX numbers of the calibration from its tables
                                 (data/figures/calibration; paper/methods_calibration.tex)
 
@@ -165,6 +168,7 @@ TARGETS = {
     "calibration": "before any sweep: national_data + size and radius calibration tables, in one zip to send back",
     "connection_radius": "only the calibration tables: plant sizes by country, national size scale, radius rule",
     "calibration_figures": "Extended Data figures and Methods numbers of the calibration, from its tables",
+    "urban_rural": "urban and rural served shares of the radius rule against JMP urban / rural, and calibrations that use them (urban_rural_results.zip to send back)",
     "validation_figures": "maps, plots and tables of the chosen sweep candidate's validation (after the sweep)",
 }
 
@@ -988,6 +992,54 @@ rule connection_radius_plant_check:
 
 rule connection_radius:
     input: rules.connection_radius_plant_check.output
+
+
+# --------------------------------------------------------------------------- #
+# Urban and rural served shares and their calibration                         #
+# (wwtp/calibration/urban_rural.py; settings: urban_rural)                    #
+# --------------------------------------------------------------------------- #
+UR = wf.config("urban_rural")["paths"]
+UR_HISTOGRAM_SETTINGS = ("year", "aggregate_cells", "candidate_plants", "size_measures", "radius_exponent",
+                         "max_buffer", "footprint_to_people", "reported_size_columns", "reported_size_skip",
+                         "smod_classes", "rank_bins", "threshold_edges_km", "plant_reference_kinds",
+                         "plant_reference_polygons", "polygon_match_distance_m", "district_references")
+UR_FIT_SETTINGS = ("fit_size_measure", "released_size_measure", "fit_rankings", "fit_methods", "fit_grid_km",
+                   "size_scale_limits", "cap_km", "jmp_series", "reference_max_year_gap", "check_references",
+                   "urban_locality_min_people", "plant_bootstrap_samples", "plant_bootstrap_seed")
+rule urban_rural_fetch:
+    """GHS-SMOD (Degree of Urbanisation, 1 km), downloaded once (a local job: the login node has internet)."""
+    output: f"{UR['smod_dir']}/ghs_smod.tif"
+    params: module="calibration.urban_rural", cli=["fetch"]
+    log: wf.log("urban_rural_fetch")
+    localrule: True
+    shell: STAGE
+
+
+rule urban_rural_histograms:
+    """People by urban rank and served threshold per country, the cells of the plants in real catchments,
+    the census localities: urban_rural_results.zip (to send back)."""
+    input: ANNOTATED, wf.stamp("download_pop"), wf.stamp("national_data_fetch"), rules.urban_rural_fetch.output,
+           rules.connection_radius_references.output
+    output: f"{UR['output_dir']}/urban_rural_results.zip"
+    params: module="calibration.urban_rural", cli=["histograms"], **wf.settings_params("urban_rural", *UR_HISTOGRAM_SETTINGS)
+    log: wf.log("urban_rural_histograms")
+    threads: threads("urban_rural_histograms")
+    resources: **res("urban_rural_histograms")
+    shell: STAGE
+
+
+rule urban_rural_fit:
+    """The released rule's urban and rural served shares and the calibrations of fit_methods (light: local)."""
+    input: rules.urban_rural_histograms.output
+    output: [f"{UR['output_dir']}/{name}" for name in ("ur_fit_summary.csv", "ur_fit_countries.csv", "ur_released.csv")]
+    params: module="calibration.urban_rural", cli=["fit"], **wf.settings_params("urban_rural", *UR_FIT_SETTINGS)
+    log: wf.log("urban_rural_fit")
+    localrule: True
+    shell: STAGE
+
+
+rule urban_rural:
+    input: rules.urban_rural_fit.output
 
 
 CF = wf.config("calibration_figures")
