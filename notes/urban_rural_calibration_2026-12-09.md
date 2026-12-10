@@ -313,3 +313,12 @@ connection_uphill_m_per_m 100; paths.elevation_dir = the HydroSHEDS folder; stag
 - Routes: the network grows from the plant's piece (Prim-like, Dijkstra from the network, 8 neighbours +
   knight moves, cells wholly inside the land). The first version (a tree of routes to the plant) drew
   starbursts; Jordan's strips 13.4 -> 1.3 km2.
+- Cluster run of 10 Dec (release_ur2.out): DEM download 19 min (6 continents, URL right); create_voronoi
+  13:32-14:10 (35,438 regions tidied, 4,947 joined, 2,517 pieces out of reach). Served people 2,510 ->
+  2,482 M (-1.1 %), JMP MAE 3.56 -> 3.79 pp, world 39.0 -> 38.5 %, Eurostat 8.18 -> 8.50, OECD 10.37 ->
+  10.73; GB x1.395 -> 1.406, US 1.549 -> 1.547, HW 1.791 -> 1.783, UWWTD 2.034 -> 2.046. The loss was
+  systematic (median plant -63 people; cut countries' one-piece areas -1.7 %): tidying both sides of the
+  border between two plants opened a gap (Jordan: 58 k people near shared borders lost); Chaikin on long
+  edges cut corners up to a quarter of the edge. Fix (p124): outline cut into 1 km segments before Chaikin;
+  within 300 m of the edge of the plant's land the area keeps its own outline. Jordan: border loss 58 k ->
+  0.4 k people, people +1.2 %.

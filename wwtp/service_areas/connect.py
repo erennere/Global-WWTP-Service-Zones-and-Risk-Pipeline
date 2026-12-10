@@ -22,7 +22,9 @@ Before the joining the shape is tidied (``tidy_area``), so that it does not show
 near-town land: pieces closer than twice ``merge_m`` merge into one (a closing: grown by ``merge_m`` and
 shrunk back, which also fills the notches of the blocks), the holes are filled (the land a service area
 surrounds is served), the outline is smoothed (Chaikin's corner cutting) and narrow spikes rounded off
-(an opening by ``round_m``), all inside the plant's land.
+(an opening by ``round_m``), all inside the plant's land; within ``BORDER_BAND_M`` of the edge of that
+land (the border with a neighbouring plant) the area keeps its own outline, so that no gap opens between
+two plants.
 
 The routes run on a grid of ``step_m`` (at least the DEM's 90 m; coarser for very large land, at
 most ``MAX_CELLS`` cells). Part of the service-area stage (``python -m wwtp.create_voronoi``).
@@ -44,7 +46,10 @@ MAX_CELLS = 500_000
 # tidying the shape: outline simplified before the smoothing (m), Chaikin iterations, final simplification (m)
 PRE_SIMPLIFY_M = 150.0
 SMOOTH_ITERATIONS = 3
+SMOOTH_SEGMENT_M = 1000.0
 SIMPLIFY_M = 20.0
+# the band along the edge of the plant's land where the area keeps its own outline (m)
+BORDER_BAND_M = 300.0
 # the moves from a cell (row, column): its 8 neighbours and the 8 knight moves
 MOVES = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1),
          (-2, -1), (-2, 1), (-1, -2), (-1, 2), (1, -2), (1, 2), (2, -1), (2, 1)]  # fmt: skip
@@ -186,10 +191,14 @@ def _chaikin_ring(coords, iterations):
     return np.vstack([pts, pts[:1]])
 
 
-def smooth(geom, iterations=SMOOTH_ITERATIONS):
-    """``geom``'s outlines smoothed by Chaikin's corner cutting (no raster steps)."""
+def smooth(geom, iterations=SMOOTH_ITERATIONS, segment_m=SMOOTH_SEGMENT_M):
+    """``geom``'s outlines smoothed by Chaikin's corner cutting (no raster steps).
+
+    The outline is first cut into segments of at most ``segment_m``, so that a corner is rounded on that
+    scale whatever the length of its edges.
+    """
     out = []
-    for p in _polygons(geom):
+    for p in _polygons(shapely.segmentize(geom, float(segment_m)) if segment_m else geom):
         if len(p.exterior.coords) < 4:
             continue
         holes = [_chaikin_ring(r.coords, iterations) for r in p.interiors if len(r.coords) >= 4]
@@ -218,11 +227,17 @@ def tidy_area(area, land, site, merge_m=500.0, round_m=200.0):
         out = out.buffer(-float(round_m), quad_segs=4).buffer(float(round_m), quad_segs=4)
     if land is not None and not land.is_empty:
         out = out.intersection(land)
+        # along the edge of the plant's land (the border with a neighbouring plant, the basin, the country,
+        # the circle) the area keeps its own outline: smoothed on both sides, the border between two
+        # plants would open a gap that no plant serves (in dense cities a lot of people)
+        edge = shapely.intersection(area.boundary, land.boundary.buffer(1.0))
+        if not edge.is_empty:
+            out = unary_union([out, shapely.intersection(area, edge.buffer(BORDER_BAND_M))])
     out = _polygonal(out)
     own = min(pieces, key=lambda p: p.distance(site))
     if out.is_empty or out.distance(site) > own.distance(site) + float(round_m or 0) + 1.0:
         out = unary_union([out, own])
-    return _polygonal(out.simplify(SIMPLIFY_M))
+    return _polygonal(out.simplify(SIMPLIFY_M, preserve_topology=True))
 
 
 def connect_pieces(area, land, site, crs, width_m, step_m=90.0, dem_files=(), uphill_m_per_m=100.0):

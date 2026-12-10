@@ -4,9 +4,10 @@ import numpy as np
 import pytest
 import rasterio
 import shapely
+import shapely.ops
 from pyproj import Transformer
 from rasterio.transform import from_origin
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 from wwtp import service_areas as sa
@@ -217,3 +218,17 @@ def test_tidying_stays_in_the_plant_s_land_and_keeps_its_disc():
     out = connect.tidy_area(unary_union([disc, town]), land, Point(0, 0), merge_m=500, round_m=200)
     assert out.difference(land).area < 1
     assert out.distance(Point(0, 0)) < 1
+
+
+def test_the_border_with_a_neighbour_keeps_its_line_so_no_gap_opens():
+    """Two plants share a stepped border (a traced 100 m staircase); tidied on both sides, no land between
+    them falls out of both areas."""
+    border = LineString([(2_000 + (i % 2) * 100, -3_000 + i * 150) for i in range(41)])
+    whole = box(0, -3_000, 4_000, 3_000)
+    left_land = min(shapely.ops.split(whole, border).geoms, key=lambda p: p.centroid.x)
+    right_land = whole.difference(left_land)
+    a = connect.tidy_area(left_land, left_land, left_land.representative_point())
+    b = connect.tidy_area(right_land, right_land, right_land.representative_point())
+    gap = whole.difference(unary_union([a, b]))
+    assert gap.area < 1_000
+    assert a.intersection(b).area < 1
