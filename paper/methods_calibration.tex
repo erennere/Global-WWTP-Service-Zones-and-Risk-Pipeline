@@ -1,9 +1,12 @@
 % Methods: plant size and service radius calibration.
 % Every number comes from calibration_numbers.tex (written by wwtp/figures_scripts/calibration_figures.py
-% from the calibration tables; Snakemake target calibration_figures). Do not type numbers in by hand:
-% rerun the target and recompile. Figures: ed_plant_size, ed_service_radius, ed_catchments (same folder).
-% Citation keys marked TODO in methods_calibration.bib still need their full references.
+% from the calibration tables; Snakemake target calibration_figures) and urban_rural_numbers.tex (written by
+% wwtp/figures_scripts/urban_rural_numbers.py from the urban/rural calibration, the urban and rural shares of
+% the real layers and the size-measure validation; Snakemake target urban_rural_numbers). Do not type numbers
+% in by hand: rerun the targets and recompile. Figures: ed_plant_size, ed_service_radius, ed_catchments (same
+% folder). Citation keys marked TODO in methods_calibration.bib still need their full references.
 \input{calibration_numbers}
+\input{urban_rural_numbers}
 
 \subsection*{Plant size in people}
 
@@ -76,6 +79,9 @@ calibrated on US sewersheds). Here it follows the national connection rate:
   \label{eq:rule}
 \end{equation}
 with $C_c$ clipped to 1--99\,\%. Countries without a JMP value keep \calFixedRadius\,km.
+This rule, calibrated on the total connection rate, was the first step. The released service areas take
+$r_{10k,c}$ for each country from its own urban and rural connection rates and limit the rural land a plant
+serves (see Urban and rural people below); the rule is kept for the countries where that is not possible.
 
 \paragraph{Stand-in for the service areas.} Calibrating on the full service-area pipeline would take
 days per setting, so we used a fast stand-in that keeps its two main elements. The WorldPop population
@@ -156,6 +162,80 @@ hold more people than the agglomeration polygons (\calSumRatioIeAgglomerationsFi
 dwellings with drainage (sewer or septic tank) for \calDistrictsMxIter{} municipalities, the service
 areas hold \calServedMxIter\,\% of the population against \calDrainageMxIter\,\% of dwellings with
 drainage, which is an upper bound for the population connected to a sewer.
+
+\subsection*{Urban and rural people}
+
+A radius fitted to the total connection rate can serve the right number of people in a country but the
+wrong ones. Where few people are connected, almost all of them live in towns, and circles drawn to hold the
+national share also take in the countryside around the plants. JMP reports the connection rate separately
+for urban and rural people (\texttt{san\_sew\_sm\_u} and \texttt{san\_sew\_sm\_r}) for
+\urJmpSplit{} of the \urJmpCountries{} countries with plants and a JMP value. We therefore set each
+country's radius from its urban rate and limited the rural land a plant serves to the rural rate.
+
+\paragraph{Urban and rural cells.} National urban definitions differ, so a fixed urban class would not
+match the populations JMP calls urban. We ranked the \urCellKm\,km cells of a country from the most to
+the least urban, by the settlement class of GHS-SMOD (\urSmodRelease, \urSmodEpoch)\cite{ghs_smod}
+(urban centre first, then dense and semi-dense urban clusters, suburban cells, villages and rural
+cells) and within a class by population density, and called urban the most urban cells that hold JMP's
+urban share of the country's population. The other cells are rural.
+
+\paragraph{Radius per country.} With the stand-in we computed, for each country, the share of its urban
+people inside the circles, $u_c(r)$, and of its rural people, for every $r_{10k}$ of the grid. The
+country's radius is the $r_{10k,c}$ with $u_c(r_{10k,c})=U_c$, JMP's urban connection rate (without
+JMP's urban and rural values, $s_c(r_{10k,c})=C_c$), after the national scale as above and at most
+\urCap\,km. \urOwnCountries{} countries got their own radius this way (\urOwnUrban{} from the urban
+rate, \urOwnTotal{} from the total; median \urOwnMedian\,km, \urOwnAtCap{} at the cap, which is also
+taken where no radius of the grid reaches the rate). The other countries with a JMP value
+(\urRuleCountries{} whose smallest radius already serves more than its rate, and those without plants in
+the stand-in) keep the rule of equation~\eqref{eq:rule} with a term for how spread out the population is,
+$r_{10k,c}=\min(\urRuleCap\,\mathrm{km},\ \exp(\urRuleA + \urRuleB \operatorname{logit} C_c +
+\urRuleC \ln A_c))$, $A_c$ the area of the country's populated 1\,km cells per 1{,}000 people;
+countries without a JMP value keep \calFixedRadius\,km.
+
+\paragraph{Rural land near towns.} A plant in a town also serves the rural land around the town, on
+every side of it, not only the land next to the plant. Where a country's circles hold more of its rural
+people than JMP reports connected (\urCutCountries{} countries), a service area keeps, inside its circle,
+only the urban cells, the cells whose centre lies within a width $g_c$ of the centre of an urban cell, and
+the disc of radius $g_c$ around the plant, which keeps the villages served by their own plants. The width
+was set for each country so that the share of its rural people inside the service areas equals $R_c$,
+JMP's rural connection rate (median \urCutMedian\,km, \urCutMin--\urCutMax\,km). Where the circles
+hold fewer rural people than JMP reports, the service areas are not changed: larger circles for the rural
+cells reached JMP's rural rates in the stand-in but matched the Irish agglomerations worse, and the
+missing rural people are more likely served by small plants missing from our list.
+
+\paragraph{Correction for the full pipeline.} The stand-in has neither basin boundaries nor the split of
+land between neighbouring plants, so the service-area pipeline serves fewer people with the same radii
+(served share of the pipeline over that of the stand-in: median \urRatioMedian{} over \urRatioCountries{}
+countries, below \urRatioLow{} in a tenth of them). We ran the pipeline once with the radii and widths
+above, divided JMP's three rates of each country by its ratio and set the radii and widths again; the
+national scale $k_c$ stays the one of equation~\eqref{eq:scale}.
+
+\paragraph{Results.} On the service areas of the pipeline and the \urLayerCountries{} countries with
+urban and rural values, the mean gap between the served share and JMP's rate fell, compared with the rule,
+from \urGapUrbanBefore{} to \urGapUrbanRelease{} percentage points for urban people
+(population-weighted: from \urGapWeightedUrbanBefore{} to \urGapWeightedUrbanRelease), from
+\urGapRuralBefore{} to \urGapRuralRelease{} for rural people (\urGapWeightedRuralBefore{} to
+\urGapWeightedRuralRelease) and from \urGapTotalBefore{} to \urGapTotalRelease{} for all people
+(\urGapWeightedTotalBefore{} to \urGapWeightedTotalRelease). These rates were used to set the radii,
+so they do not test the method. Against national statistics that were not used, the mean error fell from
+\urErrEurostatBefore{} to \urErrEurostatRelease{} points for Eurostat (\urCountriesEurostat{}
+countries; population-weighted \urErrWeightedEurostatBefore{} to \urErrWeightedEurostatRelease) and from
+\urErrOecdBefore{} to \urErrOecdRelease{} points for OECD (\urCountriesOecd; population-weighted
+\urErrWeightedOecdBefore{} to \urErrWeightedOecdRelease). The service areas still cover fewer people than
+these statistics report (mean difference \urBiasEurostatRelease{} and \urBiasOecdRelease{} points).
+Worldwide \urWorldRelease\,\% of the population lives inside a service area, against
+\urWorldJmp\,\% connected to treatment in JMP (rule: \urWorldBefore\,\%). Per plant (typical factor of
+the full pipeline's service areas, class-balanced as above), the service areas match the catchments of
+Great Britain (\urPlantGbBefore{} to \urPlantGbRelease) and the United States (\urPlantUsBefore{} to
+\urPlantUsRelease) and the populations reported in HydroWASTE (\urPlantHwBefore{} to
+\urPlantHwRelease) slightly better, the inhabitants of the Dutch plants about as well (\urPlantNlBefore{}
+to \urPlantNlRelease), and the UWWTD agglomeration loads, which are population equivalents including
+non-domestic load, slightly worse (\urPlantUwwtdBefore{} to \urPlantUwwtdRelease). In the stand-in, the per-plant error fell from \urStandInBefore{} to
+\urStandInOwn, most in Ireland (\urStandInBeforeIeAgglomerations{} to \urStandInOwnIeAgglomerations)
+and the United States (\urStandInBeforeUsSewersheds{} to \urStandInOwnUsSewersheds). Where the circles
+hold too few rural people, the rural rate stays below JMP's, for example in Mexico (\urRuralMx\,\%
+against \urRuralJmpMx\,\%), Turkey (\urRuralTr{} against \urRuralJmpTr\,\%), Egypt (\urRuralEg{}
+against \urRuralJmpEg\,\%) and Italy (\urRuralIt{} against \urRuralJmpIt\,\%).
 
 % --------------------------------------------------------------------------- %
 % Extended Data figures                                                       %

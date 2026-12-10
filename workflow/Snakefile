@@ -151,6 +151,7 @@ TARGETS = {
     "size_measure_layers": "the configured variant's population layers with the size measures of workflow.size_measure_layers",
     "size_measure_validation": "the size-measure layers against the released one (GB, NL, US catchments; JMP, Eurostat, OECD)",
     "urban_rural_layer_shares": "urban, rural and total served shares of the real layers against JMP",
+    "urban_rural_numbers": "the numbers of the Methods text on the urban and rural people",
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
@@ -1117,6 +1118,16 @@ rule calibration_figures:
         figures=wf.settings_params("calibration_figures", *CF)["settings"],
         sizes=wf.settings_params("create_voronoi", "footprint_to_people", "radius_calibration")["settings"],
     log: wf.log("calibration_figures")
+    localrule: True
+    shell: STAGE
+
+
+rule urban_rural_numbers:
+    """The numbers of the Methods text on the urban and rural people (urban_rural_numbers.tex, light: local)."""
+    input: rules.urban_rural_fit.output, list(UR_LAYER_SHARES.values()), rules.size_measure_validation.output
+    output: f"{CF['paths']['output_dir']}/urban_rural_numbers.tex"
+    params: module="figures_scripts.urban_rural_numbers", cli=[]
+    log: wf.log("urban_rural_numbers")
     localrule: True
     shell: STAGE
 

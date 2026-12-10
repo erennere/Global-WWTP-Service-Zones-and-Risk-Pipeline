@@ -259,6 +259,17 @@ Recommendation: switch the release to combined_25_ur (awaiting Eren).
   combined_25_ur's fallback (the same by_connection).
 - Still to update by hand: paper/methods_calibration.tex and the methodology write-up describe the spread rule.
 
+## Methods text (Eren, 10 Dec: "update the methods text")
+- `paper/methods_calibration.tex`: the Service radius section says the rule is the first step and is kept
+  where no per-country radius can be set; new subsection "Urban and rural people" (urban and rural cells,
+  radius per country, rural land near towns, correction for the full pipeline, results); GHS-SMOD in the bib.
+- Numbers as macros `\ur...` from `wwtp/figures_scripts/urban_rural_numbers.py` (target
+  `urban_rural_numbers`, local): ur_country_radius.csv, ur_fit_plants.csv / ur_fit_plant_summary.csv,
+  layer_shares/*.csv, size_measures/scores.csv and national_scores.csv, configuration.
+- The calibration_numbers.tex on the laptop (13 Nov) lacks \calUnsizedQuantile and
+  \calUnsizedQuantileCountries (text edited after it): rerun calibration_figures. Its rule numbers are
+  those of calibration_figures.size_measure 'reported'.
+
 ## Found on the way
 
 - Since 1 Dec (3077e68, discharge validation) `connection_radius.paths.validation_dir` resolved to
