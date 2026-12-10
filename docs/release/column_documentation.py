@@ -47,7 +47,8 @@ MEASURES = {
     "combined_25_spread": "the sizes of combined_25 (reported<sup>0.75</sup> &times; estimate<sup>0.25</sup> for a "
     "plant with both, otherwise the one there is), with the radius rule that also follows the settled area",
     "combined_25_ur": "the sizes of combined_25, with each country's own radius from JMP's urban share and, where the "
-    "circles serve more rural people than JMP reports, service areas cut to the land near towns and around the plant",
+    "circles serve more rural people than JMP reports, service areas cut to the land near towns and around the plant, "
+    "their pieces joined to the plant along the terrain",
 } | {
     f"combined_{w}": f"for a plant with both: reported<sup>{1 - int(w) / 100:g}</sup> &times; "
     f"estimate<sup>{int(w) / 100:g}</sup>; otherwise the one there is"
@@ -83,6 +84,7 @@ def build_html(path, measure):
     rule = rc["by_connection"]
     own = rc.get("by_country") or {}  # combined_25_ur: each country's own r_c
     cut = rc.get("rural_fringe_km") or {}
+    joined = rc.get("connection_width_m")  # the pieces joined to the plant along the terrain
     spread_words, spread_term = "", ""
     if rule["spread_slope"] != 0:  # the radius also grows with how spread out the country's people live
         spread_words = (" and with its settled area S<sub>c</sub>, the km&sup2; of 1 km cells with people per "
@@ -242,6 +244,20 @@ def build_html(path, measure):
            f"country so that the service areas serve JMP's rural share (median "
            f"{float(np.median(list(cut.values()))):.1f}&nbsp;km), and a disc of that width around the plant.</p>"
            if cut else "")
+        + (f"<p><b>Shape.</b> Pieces of a service area closer than {2 * float(rc.get('connection_merge_m') or 0) / 1000:g}"
+           f"&nbsp;km to each other are merged (the land between them is served), the land a service area "
+           f"surrounds is served (no holes), and the outlines are smoothed so that they do not show the 1&nbsp;km "
+           f"blocks of the urban land, all inside the plant's own land.</p>" if joined else "")
+        + (f"<p><b>Connection.</b> The towns a plant serves are joined to it by pipes, so where a service area is "
+           f"still in pieces (towns apart from each other, or cut off by a basin border or a neighbouring plant), each "
+           f"piece is joined to the plant by a strip {joined:g}&nbsp;m wide, a sketch of the trunk sewer: along the "
+           f"cheapest route for the wastewater to the plant inside the plant's own land (its circle, its part "
+           f"against the neighbouring plants, its basin and country), a metre of climb costing "
+           f"{rc.get('connection_uphill_m_per_m') or 0:g}&nbsp;m of route (pumping), so the routes follow the "
+           f"valleys downhill (HydroSHEDS void-filled elevation, 3 arc-seconds; north of 60&deg;N without "
+           f"elevation). The pieces join one after another, each on the cheapest route to the network already "
+           f"there, so the routes branch. A piece the plant's land cannot reach is not served. The strips hold "
+           f"almost no people.</p>" if joined else "")
         +
         f"<p><b>Plant size P in this file (size measure <i>{measure}</i>):</b> {MEASURES[measure]}. The reported "
         f"size is HydroWASTE's {code('POP_SERVED')} (not {code('QUAL_POP')} 4), else the US CWNS 2022 population "
@@ -273,6 +289,9 @@ def build_html(path, measure):
         + (f"<li>The service radius of each country is set so that the service areas serve JMP's share of its urban "
            f"people connected to treatment, and rural land far from towns and plants is left out where the circles "
            f"would serve more rural people than JMP reports ({code('buffer_length')}; Method).</li>" if own else "")
+        + (f"<li>Each service area is one connected shape without holes: close pieces merged, outlines smoothed, "
+           f"and towns further apart joined to the plant by narrow strips along the terrain, the trunk sewers "
+           f"(Method).</li>" if joined else "")
         + "</ul>"
     )  # fmt: skip
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{html.escape(name)} — Column Documentation</title>

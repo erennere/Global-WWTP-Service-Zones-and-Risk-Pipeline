@@ -140,7 +140,10 @@ class RadiusCalibration(Strict):
     r10k is the country's ``by_country`` value, else the ``by_connection`` value in countries with a
     connected share, else ``radius_at_10k_people_km``. In the countries of ``rural_fringe_km`` a service area
     keeps only the near-town land (paths.rural_keep, ``urban_rural masks``) and the plant's own disc of
-    that width (km).
+    that width (km). With ``connection_width_m`` every service area's pieces are joined to its plant by a
+    strip of that width along the terrain (paths.elevation_dir; ``service_areas.connect``), a climb of one
+    metre costing ``connection_uphill_m_per_m`` metres of route, after the shape is tidied: pieces closer
+    than 2 x ``connection_merge_m`` merged, corners rounded by ``connection_round_m``, holes filled.
     """
 
     radius_exponent: PositiveFloat
@@ -148,12 +151,19 @@ class RadiusCalibration(Strict):
     by_connection: RadiusByConnection | None = None  # absent: radius_at_10k_people_km in every country
     by_country: dict[str, PositiveFloat] | None = None  # r10k (km) by ISO 3166 alpha-2
     rural_fringe_km: dict[str, PositiveFloat] | None = None
+    connection_width_m: PositiveFloat | None = None
+    connection_uphill_m_per_m: NonNegativeFloat | None = None
+    connection_merge_m: NonNegativeFloat | None = None
+    connection_round_m: NonNegativeFloat | None = None
 
     @model_serializer(mode="wrap")
     def _without_unset_extras(self, handler):
         # the per-country values only where a calibration has them: the other entries stay as written
         data = handler(self)
-        for key in ("by_country", "rural_fringe_km"):
+        for key in (
+            "by_country", "rural_fringe_km", "connection_width_m", "connection_uphill_m_per_m", "connection_merge_m",
+            "connection_round_m",
+        ):  # fmt: skip
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -217,6 +227,11 @@ class ServiceAreaParams(RunParams):
             raise ValueError(
                 f"radius_calibration.{self.size_measure}.rural_fringe_km needs paths.rural_keep "
                 "(the near-town land of urban_rural masks)"
+            )
+        if row is not None and row.connection_width_m and not self.paths.get("elevation_dir"):
+            raise ValueError(
+                f"radius_calibration.{self.size_measure}.connection_width_m needs paths.elevation_dir "
+                "(the HydroSHEDS DEM of the hydrosheds_dem stage)"
             )
         return self
 

@@ -895,6 +895,22 @@ create_voronoi:
         'TD': 6.73, 'TH': 1.41, 'TN': 1.36, 'TO': 0.53, 'UA': 0.57, 'US': 2.61, 'UZ': 0.61, 'YE': 0.60,
         'ZA': 0.62, 'ZW': 0.55
       }
+      # The pieces of a service area joined to its plant (Eren, 10 Dec 2026: towns a plant serves are joined
+      # by pipes, so show the connection, on the shortest route that follows the terrain;
+      # wwtp/service_areas/connect.py): a strip this wide from every piece to the plant's own piece, along the
+      # cheapest route for wastewater flowing to the plant inside the plant's own land (its circle, its share
+      # against the neighbouring plants, its basin and country); a metre of climb costs this many metres of
+      # route (pumping), going down only its length, so routes follow the valleys. DEM: paths.elevation_dir
+      # (HydroSHEDS void-filled, 3 arc-seconds, below 60°N; stage hydrosheds_dem); without it the length only.
+      # A piece the plant's land cannot reach is not served. Before the joining the shape is tidied (Eren, 10
+      # Dec: "simplify those island geometries ... simple-connected, and not like raster cells; if they are close
+      # enough, merge them"): pieces closer than 2 x merge_m merged (grown by it and shrunk back, which also fills
+      # the notches of the 1 km blocks), corners rounded by round_m, holes filled, outline simplified to 50 m,
+      # inside the plant's land. Jordan, on the layer of 9 Dec: 322 pieces -> 191, people +0.8 %.
+      connection_width_m: 10
+      connection_uphill_m_per_m: 100
+      connection_merge_m: 500
+      connection_round_m: 200
   # The radius at 10,000 people by country (by_connection; without it radius_at_10k_people_km everywhere):
   #   r10k_km = min(max_km, exp(intercept + slope * logit(C) + spread_slope * log(S))), C = connected_share
   #   and S = settled_area of the plant's country (spread_slope 0: no S term); countries without
@@ -988,6 +1004,8 @@ create_voronoi:
     cities: '{data_dir}/cities.csv'
     # near-town land of the countries of radius_calibration[size_measure].rural_fringe_km (urban_rural masks)
     rural_keep: '{data_dir}/calibration/urban_rural/near_town.gpkg'
+    # the DEM the connection's routes follow (radius_calibration.<measure>.connection_width_m): *_dem_3s.tif
+    elevation_dir: '{data_dir}/hydrosheds_v11'
     overture: null
     overture_s3_url: null
 
@@ -1771,6 +1789,7 @@ find_unconnected_industrial_areas:
     buffers_dir: null
     voronoi_dir: null
     rural_keep: null
+    elevation_dir: null
     overture: null
     overture_s3_url: null
     industrial_merged_filepath: null
@@ -2676,6 +2695,7 @@ workflow:
     add_pop: {threads: 8, mem_mb: 196608, runtime: 2880}  # 16 years (2015-2030)
     release_export: {threads: 16, mem_mb: 131072, runtime: 600}  # with the discharge and option 3's columns
     hydrosheds: {threads: 4, mem_mb: 16384, runtime: 1440}
+    hydrosheds_dem: {threads: 4, mem_mb: 16384, runtime: 1440}
     discharge_release: {threads: 16, mem_mb: 65536, runtime: 240}
     osm_canals: {threads: 8, mem_mb: 65536, runtime: 720}
     outfall_release: {threads: 16, mem_mb: 131072, runtime: 480}

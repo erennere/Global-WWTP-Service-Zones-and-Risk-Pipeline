@@ -277,3 +277,39 @@ Recommendation: switch the release to combined_25_ur (awaiting Eren).
   the plant check would have lost the Irish and Spanish agglomerations and Mexico's census (looked for under
   `outfalls/`). The released calibration (20 Nov) ran before and is not affected. Now set explicitly in
   `connection_radius` and `urban_rural`.
+
+## 10 Dec: service areas joined to their plant (connection)
+
+Eren (10 Dec, on the Jordan map): "regions should be connected" -> towns a plant serves are joined by
+pipes, so "a real connection", on the "shortest route that follows topology".
+
+What the release layer showed (bfcb25ur against bfcb25s, pieces of at least 0.05 km2):
+- plants with a service area in more than one piece: 3.1 % -> 12.2 % (US 2 -> 19 %, GB 5 -> 8 %);
+  in JO, MA, UA, KZ, KG, IR, TN, UZ, MD, CL, ZA, BY 62 %, a piece > 5 km away for 20 %, > 10 km for 8 %.
+- real sewer areas: EPA sewersheds (sourced, one CWNS ID; 3,263) 25 % in pieces, a piece > 1 km away
+  13 %, > 5 km 3.7 %, > 10 km 1.2 %; GB catchments per UWWTD plant (Hoffmann et al.; 1,768) 15 %, 6 %,
+  0.7 %, 0.1 %. So pieces are real (As-Samra serves Amman and Zarqa through a 32 km conveyor; MIGA:
+  2.265 M people, 40 km from Amman; our layer 2.44 M, the released 0.79 M), but not as often as in
+  those 12 countries.
+
+Built (wwtp/service_areas/connect.py; radius_calibration.combined_25_ur.connection_width_m 10,
+connection_uphill_m_per_m 100; paths.elevation_dir = the HydroSHEDS folder; stage hydrosheds_dem):
+- in the solver after the final clipping, every region in pieces: grid over the plant's own land (its
+  region before the rural cut, clipped to basin and country; cells wholly inside), moves to the 8
+  neighbours and the 8 knight moves; a move costs its length + 100 m per m climbed (DEM bilinear on
+  the grid; no DEM: length only);
+- the network grows from the piece nearest the plant: the piece cheapest to join next, on its cheapest
+  route to the network already there (Dijkstra from the network, again from each new piece and route
+  with the limit of the pieces still to join); route simplified (kept unsimplified where that would
+  leave the land), strip 10 m; unreachable pieces dropped; pieces smaller than a cell dropped.
+- test on the release layer's own pieces, land = circle minus the other plants' areas, no DEM: Jordan 26
+  areas joined, 1.3 km2 of strips; Ukraine 347, 37 km2; no area in pieces after.
+- Eren (10 Dec, while building): the routes should follow the topology -> DEM cost (100 m of route per
+  m climbed); "simplify those island geometries ... simple-connected, not like raster cells"; "if they are
+  close enough, merge them" -> tidy_area before the joining: closing 500 m (pieces < 1 km apart merge,
+  block notches filled), holes filled, simplify 150 m, Chaikin x3, opening 200 m, cut to the plant's land,
+  simplify 20 m; the plant's own piece kept. Jordan (layer of 9 Dec, 100 m WorldPop 2022, land = circle
+  minus the other areas): people 7.481 M -> 7.511 M (+0.4 %), area +11 %, no area in pieces after.
+- Routes: the network grows from the plant's piece (Prim-like, Dijkstra from the network, 8 neighbours +
+  knight moves, cells wholly inside the land). The first version (a tree of routes to the plant) drew
+  starbursts; Jordan's strips 13.4 -> 1.3 km2.

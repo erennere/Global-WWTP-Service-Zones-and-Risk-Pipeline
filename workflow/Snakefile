@@ -154,6 +154,7 @@ TARGETS = {
     "urban_rural_numbers": "the numbers of the Methods text on the urban and rural people",
     "release_export": "a population layer in the release format (HeiGIT_WWTP_...gpkg; variant: section release_export)",
     "hydrosheds": "HydroSHEDS rasters for the discharge columns (downloaded once)",
+    "hydrosheds_dem": "HydroSHEDS DEM the connection of the service areas' pieces follows (downloaded once)",
     "discharge_release": "discharge columns added to the existing release file: `... hydrosheds discharge_release --config run_once=discharge_release`",
     "outfall_release": "outfall (reported first), destination, the dilution outfall, effluent, canal flag added to the existing release file: `... osm_canals outfall_release --config run_once=outfall_release`",
     "osm_canals": "OpenStreetMap canals and drains of the planet (osmium; once), for the outfall's canal flag",
@@ -429,6 +430,18 @@ rule hydrosheds:
     log: wf.log("hydrosheds")
     threads: threads("hydrosheds")
     resources: **res("hydrosheds")
+    shell: STAGE
+
+
+# The void-filled DEM (3 arc-seconds) the connection of the service areas' pieces follows
+# (radius_calibration.<measure>.connection_width_m; create_voronoi.paths.elevation_dir = the HydroSHEDS folder).
+rule hydrosheds_dem:
+    """HydroSHEDS void-filled DEM (3 arc-seconds) of every continent, tiled."""
+    output: touch(wf.stamp("hydrosheds_dem"))
+    params: module="data_merge.discharge", cli=["download", "--layers", "dem"]
+    log: wf.log("hydrosheds_dem")
+    threads: threads("hydrosheds_dem")
+    resources: **res("hydrosheds_dem")
     shell: STAGE
 
 

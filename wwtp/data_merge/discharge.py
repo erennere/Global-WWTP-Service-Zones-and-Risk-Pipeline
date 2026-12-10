@@ -123,12 +123,19 @@ def raster_files(cfg):
     return files
 
 
-def download(cfg):
-    """Every raster of ``raster_files``, unless it is there: zip downloaded, its GeoTIFF tiled, zip removed."""
+def download(cfg, layers=None):
+    """Every raster of ``raster_files``, unless it is there: zip downloaded, its GeoTIFF tiled, zip removed.
+
+    ``layers``: only these 3 arc-second layers (e.g. ``["dem"]``, the void-filled DEM the service areas'
+    connection follows: stage hydrosheds_dem), no 15 arc-second ones.
+    """
     session = requests_session_with_retries()
     os.makedirs(cfg["paths"]["hydrosheds_dir"], exist_ok=True)
-    jobs = [(c, layer, "3s", cfg["url_3s"]) for layer in LAYERS_3S for c in cfg["continents_3s"]]
-    jobs += [("glo", layer, "15s", cfg["url_15s"]) for layer in LAYERS_15S]
+    if layers:
+        jobs = [(c, layer, "3s", cfg["url_3s"]) for layer in layers for c in cfg["continents_3s"]]
+    else:
+        jobs = [(c, layer, "3s", cfg["url_3s"]) for layer in LAYERS_3S for c in cfg["continents_3s"]]
+        jobs += [("glo", layer, "15s", cfg["url_15s"]) for layer in LAYERS_15S]
     for region, layer, resolution, template in jobs:
         target = raster_path(cfg, region, layer, resolution)
         if os.path.exists(target):
@@ -684,10 +691,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("command", choices=["download", "release"])
     parser.add_argument("--dry-run", action="store_true", help="release: report only, write nothing")
+    parser.add_argument("--layers", default="", help="download: only these 3 arc-second layers (comma-separated)")
     args = parser.parse_args()
     cfg = load_config(script_name="discharge")
     if args.command == "download":
-        download(cfg)
+        download(cfg, [x.strip() for x in args.layers.split(",") if x.strip()] or None)
     else:
         patch_release(cfg, load_config(script_name="release_export"), args.dry_run)
 

@@ -546,6 +546,12 @@ def _derive_runtime_values(cfg: dict, default_distance_additive, default_distanc
                 kwargs["radius_by_country"] = dict(row["by_country"])
             if row.get("rural_fringe_km"):
                 kwargs["rural_fringe_km"] = dict(row["rural_fringe_km"])
+            # the pieces of a service area joined to its plant along the terrain (service_areas.connect)
+            if row.get("connection_width_m"):
+                kwargs["connection_width_m"] = float(row["connection_width_m"])
+                kwargs["connection_uphill_m_per_m"] = float(row.get("connection_uphill_m_per_m") or 0.0)
+                kwargs["connection_merge_m"] = float(row.get("connection_merge_m") or 0.0)
+                kwargs["connection_round_m"] = float(row.get("connection_round_m") or 0.0)
         derived["calculate_buffer_kwargs"] = kwargs
 
     return derived

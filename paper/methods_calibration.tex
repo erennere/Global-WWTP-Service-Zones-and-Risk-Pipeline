@@ -203,6 +203,22 @@ hold fewer rural people than JMP reports, the service areas are not changed: lar
 cells reached JMP's rural rates in the stand-in but matched the Irish agglomerations worse, and the
 missing rural people are more likely served by small plants missing from our list.
 
+\paragraph{Joining the pieces.} A sewer network is one system: the towns a plant serves are joined to it
+by pipes, which run through land that is not connected itself. Cut to the land near towns, or split by a
+basin border or a neighbouring plant, a service area can fall into pieces. Pieces closer than
+\urConnectMergeKm\,km to each other were merged (the service area was grown by half that distance and
+shrunk back, which also fills the notches of the 1\,km cells), the land a service area surrounds was
+counted as served, and the outlines were smoothed (Chaikin's corner cutting), all within the plant's own
+land. Each remaining piece is joined to the plant
+by a strip \urConnectWidth\,m wide, a sketch of the trunk sewer, along the cheapest route for the
+wastewater to the plant inside the plant's own land (its circle, its part of the land against the
+neighbouring plants, its basin and country), on the void-filled HydroSHEDS elevation model at
+3~arc-seconds\cite{lehner2008}. A step of a route costs its length plus \urConnectUphill\,m for every
+metre it climbs, for pumping, so the routes follow the valleys downhill and cross a ridge only where that is
+cheapest. Starting from the plant's own piece, the piece cheapest to join is joined next, on its cheapest
+route to the network already there, so the routes branch as in a sewer network. A piece that the plant's
+land cannot reach is not served. The strips hold almost no people.
+
 \paragraph{Correction for the full pipeline.} The stand-in has neither basin boundaries nor the split of
 land between neighbouring plants, so the service-area pipeline serves fewer people with the same radii
 (served share of the pipeline over that of the stand-in: median \urRatioMedian{} over \urRatioCountries{}

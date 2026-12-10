@@ -8,7 +8,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 import geopandas as gpd
-from shapely import Point, Polygon, LineString, MultiPolygon, MultiLineString, box, vectorized
+from shapely import Point, Polygon, LineString, MultiPolygon, MultiLineString, box, clip_by_rect, vectorized
 from shapely.ops import unary_union
 import shapely.affinity
 import shapely
@@ -25,6 +25,7 @@ from .weights import (
 from .contours import extract_contours_cv2, extract_contours_rasterio, extract_contours_scipy
 from .joins import create_centroid_points, drop_duplicates
 from .overlaps import resolve_polygon_overlaps
+from .connect import connect_pieces, tidy_area
 from .rural import apply_rural_cut
 
 logger = logging.getLogger(__name__)
@@ -367,6 +368,74 @@ def site_cell_windows(assignments, valid_flat_indices, n_cols, n_rows, n_sites):
     return windows
 
 
+def _connection_settings(kwargs, n_points):
+    """The tidying and joining of the regions (``service_areas.connect``) from ``buffer_fn_kwargs``; None: off."""
+    width = kwargs.get("connection_width_m")
+    if not width:
+        return None
+    return {
+        "width_m": float(width),
+        "uphill_m_per_m": float(kwargs.get("connection_uphill_m_per_m") or 0.0),
+        "merge_m": float(kwargs.get("connection_merge_m") or 0.0),
+        "round_m": float(kwargs.get("connection_round_m") or 0.0),
+        "dem_files": list(kwargs.get("elevation_files") or []),
+        "step_m": float(n_points),
+    }
+
+
+def _connect_regions(regions, territories, sites, clip, country_clip, site_id_col, crs, connection, cut):
+    """``regions`` tidied and joined to their sites (``service_areas.connect``).
+
+    Tidied: the regions of a task with the rural cut (``cut``), and every region in pieces or with holes.
+    """
+    if regions.empty:
+        return regions
+    country = None
+    if country_clip is not None and not country_clip.empty:
+        country = buffer_geometry(unary_union(country_clip.geometry.to_numpy()))
+    tidied = joined = dropped = 0
+    out = []
+    for sid, geom in zip(regions[site_id_col], regions.geometry):
+        if geom is None or geom.is_empty or sid not in sites:
+            out.append(geom)
+            continue
+        parts = shapely.get_parts(geom)
+        holes = any(p.geom_type == "Polygon" and len(p.interiors) for p in parts)
+        if not cut and len(parts) < 2 and not holes:
+            out.append(geom)
+            continue
+        land = territories.get(sid)
+        if land is not None and not land.is_empty:
+            if clip is not None:
+                land = land.intersection(clip)
+            if country is not None:
+                land = land.intersection(clip_by_rect(country, *land.bounds))
+        geom = tidy_area(geom, land, sites[sid], connection["merge_m"], connection["round_m"])
+        tidied += 1
+        if len(shapely.get_parts(geom)) > 1:
+            geom, left = connect_pieces(
+                geom,
+                land,
+                sites[sid],
+                crs,
+                connection["width_m"],
+                step_m=connection["step_m"],
+                dem_files=connection["dem_files"],
+                uphill_m_per_m=connection["uphill_m_per_m"],
+            )
+            joined += 1
+            dropped += left
+        out.append(geom)
+    regions = regions.copy()
+    regions["geometry"] = out
+    if tidied:
+        logger.info(
+            "Connection: %d regions tidied, %d in pieces joined to their plant, %d pieces out of reach",
+            tidied, joined, dropped,
+        )  # fmt: skip
+    return regions
+
+
 def weighted_voronoi(
     df,
     col,
@@ -435,6 +504,10 @@ def weighted_voronoi(
         ``(near-town land, fringe width in m)`` in the sites' CRS (``service_areas.rural``): every
         region keeps only that land and the disc of the width around its site. None: no cut.
 
+    With ``buffer_fn_kwargs['connection_width_m']`` (radius_calibration.<measure>.connection) the pieces of
+    every region are joined to its site along the terrain inside the site's own land, its region before
+    the rural cut, clipped like the region (``service_areas.connect``); pieces it cannot reach are dropped.
+
     Returns
     -------
     tuple
@@ -481,6 +554,7 @@ def weighted_voronoi(
     if buffer_fn_kwargs is None:
         buffer_fn_kwargs = {}
     fn_kwargs = dict(buffer_fn_kwargs)
+    connection = _connection_settings(fn_kwargs, n_points)
     buffer_lengths = calculate_buffer_fn(
         df,
         weights,
@@ -545,6 +619,7 @@ def weighted_voronoi(
         if buffering:
             point_buffer = geom.centroid.buffer(df.iloc[0]["buffer_length"])
             region_geom = region_geom.intersection(point_buffer).buffer(0)  # type: ignore[union-attr, index]
+        territories = {df.iloc[0][site_id_col]: region_geom}
         region_geom = apply_rural_cut(region_geom, geom.centroid, rural_cut)
         region_polygons.at[region_polygons.index[0], "geometry"] = cast(Any, region_geom)  # type: ignore[index]
 
@@ -556,6 +631,12 @@ def weighted_voronoi(
         if country_clip is not None and not country_clip.empty:
             region_polygons = gpd.clip(region_polygons, country_clip)
         region_polygons["geometry"] = region_polygons["geometry"].map(buffer_geometry)
+        if connection is not None:
+            sites = {df.iloc[0][site_id_col]: geom.centroid}
+            region_polygons = _connect_regions(
+                region_polygons, territories, sites, actual_clipping_object, country_clip, site_id_col, crs, connection,
+                rural_cut is not None,
+            )
 
         # Same 'area' column the multi-site branch emits, computed in the metric
         # CRS before reprojecting - without it downstream consumers see the
@@ -605,6 +686,7 @@ def weighted_voronoi(
     # === PHASE 10: REGION BOUNDARY EXTRACTION ===
     # Build Voronoi region polygon for each site
     region_polygons = []
+    territories = {}
     df.reset_index(drop=True, inplace=True)
     report = max(1, len(df) // 10) if assignment_grid_2d.size >= PROGRESS_POINTS else 0
     for point, (i, row) in zip(points, df.iterrows()):
@@ -642,6 +724,8 @@ def weighted_voronoi(
                 point_buffer = None
                 point_buffer = Point(point).buffer(row["buffer_length"])
                 polygons = polygons.intersection(point_buffer).buffer(0)
+            if connection is not None:
+                territories[row[site_id_col]] = polygons
             polygons = apply_rural_cut(polygons, Point(point), rural_cut)
             region_polygons.append({site_id_col: row[site_id_col], "geometry": polygons})
         else:
@@ -674,6 +758,12 @@ def weighted_voronoi(
     if country_clip is not None and not country_clip.empty:
         region_polygons = gpd.clip(region_polygons, country_clip)
         region_polygons["geometry"] = region_polygons["geometry"].map(buffer_geometry)
+    if connection is not None:
+        sites = {sid: Point(pt) for sid, pt in zip(df[site_id_col], points)}
+        region_polygons = _connect_regions(
+            region_polygons, territories, sites, actual_clipping_object, country_clip, site_id_col, crs, connection,
+            rural_cut is not None,
+        )
 
     # Area is measured on the final (clipped) polygons, in the metric CRS,
     # so it matches the geometry that is actually written out.

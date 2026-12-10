@@ -346,16 +346,25 @@ def sizing_params(variant):
             signature["by_country"] = digest(kwargs["radius_by_country"])
         if kwargs.get("rural_fringe_km"):
             signature["rural_fringe_km"] = digest(kwargs["rural_fringe_km"])
+        if kwargs.get("connection_width_m"):
+            signature["connection"] = [
+                kwargs[f"connection_{k}"] for k in ("width_m", "uphill_m_per_m", "merge_m", "round_m")
+            ]
         params["radius"] = json.dumps(signature, sort_keys=True)
     return params
 
 
 def rural_keep_inputs(variant, section="create_voronoi"):
-    """The near-town land (urban_rural masks) for a variant whose radius calibration has a rural cut; else []."""
+    """The inputs of a variant's rural cut and connection: the near-town land (urban_rural masks) and the
+    DEM stamp (stage hydrosheds_dem), where its radius calibration has them; else []."""
     if not variant.dynamic_buffering:
         return []
     cfg = config(section, variant)
-    return [cfg["paths"]["rural_keep"]] if cfg["calculate_buffer_kwargs"].get("rural_fringe_km") else []
+    kwargs = cfg["calculate_buffer_kwargs"]
+    out = [cfg["paths"]["rural_keep"]] if kwargs.get("rural_fringe_km") else []
+    if kwargs.get("connection_width_m"):
+        out.append(stamp("hydrosheds_dem"))
+    return out
 
 
 def settings_params(section, *keys):

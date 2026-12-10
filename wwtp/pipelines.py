@@ -294,6 +294,17 @@ def run_voronoi_approach(
 
     rural_fringe = (calc_buffer_kwargs or {}).get("rural_fringe_km") or {}
     rural_keep = load_rural_keep(cfg["paths"].get("rural_keep"), rural_fringe) if rural_fringe else None
+    # the connection (radius_calibration.<measure>.connection_width_m): the DEM the routes follow
+    if (calc_buffer_kwargs or {}).get("connection_width_m"):
+        from .service_areas.connect import elevation_files
+
+        dem = elevation_files(cfg["paths"].get("elevation_dir"))
+        if not dem:
+            raise FileNotFoundError(
+                f"connection: no DEM (*_dem_3s.tif) in {cfg['paths'].get('elevation_dir')!r}; run the hydrosheds_dem stage"
+            )
+        calc_buffer_kwargs = {**calc_buffer_kwargs, "elevation_files": dem}
+        logger.info("Connection: routes along the terrain of %d DEM files", len(dem))
 
     orchestrate_result = orchestrate_voronoi_weights(
         gdf,

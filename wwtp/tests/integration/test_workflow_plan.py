@@ -150,8 +150,8 @@ def test_a_new_plant_size_reruns_the_sized_service_areas_and_the_curves(work):
         "exponent", "r10k", "by_connection", "connected_share", "settled_area"
     }
     ur = [v for v in wf.size_measure_variants() if v.size_measure == "combined_25_ur"][0]
-    assert {"by_country", "rural_fringe_km"} <= set(json.loads(wf.sizing_params(ur)["radius"]))
-    assert wf.rural_keep_inputs(ur) == [wf.config("create_voronoi", ur)["paths"]["rural_keep"]]
+    assert {"by_country", "rural_fringe_km", "connection"} <= set(json.loads(wf.sizing_params(ur)["radius"]))
+    assert wf.rural_keep_inputs(ur) == [wf.config("create_voronoi", ur)["paths"]["rural_keep"], wf.stamp("hydrosheds_dem")]
     assert wf.rural_keep_inputs(released) == [] and wf.rural_keep_inputs(wf.default_variant()) == []
     before = wf.settings_params("connection_radius", "footprint_to_people", "year")
     assert before == wf.settings_params("connection_radius", "footprint_to_people", "year")
@@ -386,6 +386,25 @@ def test_the_layer_with_the_rural_cut_waits_for_its_near_town_land(work):
     masks = {k for k, v in labels.items() if v == "urban_rural_masks"}
     cut = {k for k, v in labels.items() if v.startswith("create_voronoi__") and "cb25ur" in v}
     assert masks and cut and any(line.split("->")[0].strip() in masks and line.split("->")[1].strip().rstrip(";") in cut for line in edges)
+
+
+def test_the_joined_layer_waits_for_the_dem_and_the_others_do_not(work):
+    """combined_25_ur joins its pieces along the terrain: its service areas after the DEM download
+    (hydrosheds_dem), the other size measures' without it."""
+    result, jobs = _plan(work, "size_measure_layers")
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "hydrosheds_dem" in jobs and "hydrosheds" not in jobs
+    result, jobs = _plan(work, "size_measure_layers", "--forceall", "--dag")
+    assert result.returncode == 0, result.stderr[-2000:]
+    labels = dict(
+        (line.split("[")[0].strip(), line.split('label = "')[1].split('"')[0])
+        for line in result.stdout.splitlines()
+        if 'label = "' in line
+    )
+    edges = [(a.strip(), b.strip().rstrip(";")) for a, b in
+             (line.split("->") for line in result.stdout.splitlines() if "->" in line)]  # fmt: skip
+    after_dem = {labels[b] for a, b in edges if labels.get(a) == "hydrosheds_dem"}
+    assert after_dem and all(v.startswith("create_voronoi__") and "cb25ur" in v for v in after_dem)
 
 
 def test_the_urban_and_rural_shares_of_the_real_layers_are_measured_after_their_service_areas(work):
